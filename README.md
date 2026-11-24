@@ -158,7 +158,8 @@ src/twitch/api.rs      Twitch's GraphQL API (browsing, playback access) and Heli
 src/twitch/hls.rs      playlists, with Twitch's own tags
 src/twitch/chat.rs     chat: IRC over WebSocket, read-only
 src/twitch/auth.rs     device-code sign-in
-src/media/mp4.rs       fragmented MP4 (streams) and plain MP4 (clips) → Annex-B H.264 / ADTS AAC
+src/media/mp4.rs       fragmented MP4 (most streams) and plain MP4 (clips) → Annex-B H.264 / ADTS AAC
+src/media/ts.rs        MPEG transport stream (the other streams, older recordings)
 src/media/starfish.rs  LG's StarfishMediaAPIs: the hardware decoder, fed elementary streams
 src/player/engine.rs   playback: fetching, the content timeline, live ↔ recording, ads, seeking
 src/player/sink.rs     the decoder behind a trait; a clock stands in on the desktop
@@ -167,8 +168,10 @@ src/remote.rs          the HTTP interface
 src/store.rs           what's remembered
 ```
 
-**Video.** Twitch serves fragmented MP4 over HLS. The engine downloads the
-segments, `mp4.rs` turns them into H.264 access units and AAC frames, and
+**Video.** Twitch serves HLS: most channels as fragmented MP4, some still as
+MPEG transport stream (a playlist without an init segment). The engine
+downloads the segments, `mp4.rs` or `ts.rs` turns them into H.264 access
+units and AAC frames, and
 those are fed with timestamps to LG's media pipeline (`libplayerAPIs`, the
 class `StarfishMediaAPIs`, driven through its mangled C++ symbols), which
 decodes in hardware and shows the picture in an "exported window" under the

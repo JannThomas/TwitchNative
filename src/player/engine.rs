@@ -11,7 +11,7 @@
 //! the recording.
 
 use super::sink::{Fed, Sink, SinkConfig, SinkEvent};
-use crate::media::mp4;
+use crate::media::{mp4, ts};
 use crate::net;
 use crate::twitch::{api, hls};
 use std::collections::{HashMap, VecDeque};
@@ -937,19 +937,30 @@ impl Worker {
             self.ad_break = false;
             log!("player: ad break over");
         }
-        let init = match self.init_for(&segment) {
-            Ok(init) => init,
-            Err(Interrupted::Command) => return,
-            Err(Interrupted::Failed(error)) => return self.fetch_failed(error),
+        // With an init segment it's fragmented MP4; without, a transport stream.
+        let init = if segment.map.is_some() {
+            match self.init_for(&segment) {
+                Ok(init) => Some(init),
+                Err(Interrupted::Command) => return,
+                Err(Interrupted::Failed(error)) => return self.fetch_failed(error),
+            }
+        } else {
+            None
         };
         let bytes = match self.download(&segment.url) {
             Ok(bytes) => bytes,
             Err(Interrupted::Command) => return,
             Err(Interrupted::Failed(error)) => return self.fetch_failed(error),
         };
-        self.failures = 0;
-        let samples = mp4::parse_segment(&init, &bytes);
+        let samples = match &init {
+            Some(init) => mp4::parse_segment(init, &bytes),
+            None => ts::parse_segment(&bytes),
+        };
         drop(bytes);
+        if samples.is_empty() {
+            return self.fetch_failed("a segment had nothing playable in it".into());
+        }
+        self.failures = 0;
         let start = self.segment_start(&segment);
         self.enqueue(samples, start);
         self.next_sequence = Some(segment.sequence + 1);
@@ -970,7 +981,7 @@ impl Worker {
 
     fn init_for(&mut self, segment: &hls::Segment) -> Result<mp4::Init, Interrupted> {
         let Some(map) = &segment.map else {
-            return Err(Interrupted::Failed("This stream comes in a format the app doesn't read (no init segment)".into()));
+            return Err(Interrupted::Failed("this segment has no init segment".into()));
         };
         if let Some(init) = self.inits.get(map) {
             return Ok(init.clone());
