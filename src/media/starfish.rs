@@ -99,8 +99,8 @@ pub const EVENT_TIME: i32 = 0;
 pub const EVENT_VIDEO_INFO: i32 = 4;
 pub const EVENT_ERROR: i32 = 18;
 pub const EVENT_UNLOADED: i32 = 23;
-/// End of stream: 28 up to webOS 4, shifted by two from webOS 5.
-pub const EVENT_ENDED: i32 = 30;
+/// End of stream (seen as 28 on webOS 10.3).
+pub const EVENT_ENDED: i32 = 28;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FeedResult {

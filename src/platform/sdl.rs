@@ -161,7 +161,12 @@ impl Window {
                 } else {
                     (raw[13] != 0, u32_at(16), u32_at(20))
                 };
-                let key = map_key(scancode, sym)?;
+                let key = map_key(scancode, sym);
+                // 484/485: the pointer hiding and showing, not buttons.
+                if kind == 0x300 && key.is_none() && !matches!(scancode, 484 | 485) {
+                    log!("key: unknown, scancode {scancode} symbol {sym:#x}");
+                }
+                let key = key?;
                 Some(if kind == 0x300 { Event::Key { key, repeat } } else { Event::KeyUp(key) })
             }
             0x303 => {
@@ -206,8 +211,9 @@ fn map_key(scancode: u32, sym: u32) -> Option<Key> {
         452 => Some(Key::Rewind),
         120 | 260 => Some(Key::Stop),
         505 => Some(Key::Exit),
-        300 => Some(Key::ChannelUp),
-        301 => Some(Key::ChannelDown),
+        300 | 480 => Some(Key::ChannelUp),
+        301 | 481 => Some(Key::ChannelDown),
+        499 => Some(Key::Info),
         486 => Some(Key::Red),
         487 => Some(Key::Green),
         488 => Some(Key::Yellow),

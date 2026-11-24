@@ -8,7 +8,8 @@
 //! POST /seek?to=<seconds>              or  /seek?by=<±seconds>
 //! POST /open?channel=<login>[&start=1] or  ?video=<id>[&position=<s>]  or  ?clip=<slug>
 //! POST /key?name=<up|down|left|right|ok|back|…>
-//! POST /text?value=<text>              types into the open text field
+//! POST /text?value=<text>              types into the open text field;
+//!      /text?set=<text> replaces what's in it, /text?submit=1 is Enter
 //! ```
 //! GET works for every command too, so a browser's address bar can drive it.
 
@@ -196,6 +197,8 @@ fn status(app: &mut App) -> String {
         "version": env!("CARGO_PKG_VERSION"),
         "time": crate::store::now(),
         "playing": playing,
+        // What the text field on screen holds; null when there is none.
+        "textField": app.text_field(),
     })
     .to_string()
 }
@@ -240,7 +243,18 @@ fn handle(app: &mut App, path: &str, query: &[(String, String)]) -> (u16, String
             None => (400, "{\"ok\":false,\"error\":\"unknown key\"}".into()),
         },
         "/text" => {
-            app.event(Event::Text(get("value").unwrap_or("").to_string()));
+            if app.text_field().is_none() {
+                return (409, "{\"ok\":false,\"error\":\"no text field is open\"}".into());
+            }
+            if let Some(text) = get("set") {
+                app.set_text(text);
+            }
+            if let Some(text) = get("value").filter(|v| !v.is_empty()) {
+                app.event(Event::Text(text.to_string()));
+            }
+            if get("submit").is_some_and(|v| v == "1" || v == "true") {
+                app.submit_text();
+            }
             ok(true)
         }
         _ => (404, "{\"ok\":false,\"error\":\"unknown path\"}".into()),

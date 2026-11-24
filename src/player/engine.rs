@@ -230,6 +230,8 @@ struct Worker {
     clip: Vec<mp4::Sample>,
     clip_next: usize,
     ended_sent: bool,
+    /// The decoder has shown the last frame.
+    finished: bool,
     notices: u64,
     failures: u32,
     stop: bool,
@@ -280,6 +282,7 @@ impl Worker {
             clip: Vec::new(),
             clip_next: 0,
             ended_sent: false,
+            finished: false,
             notices: 0,
             failures: 0,
             stop: false,
@@ -523,6 +526,24 @@ impl Worker {
         Ok(())
     }
 
+    /// Once told the stream is over, the decoder takes nothing more: a jump
+    /// after that needs a fresh one. True when it was replaced.
+    fn revive_sink(&mut self, at: f64) -> bool {
+        if !self.ended_sent {
+            return false;
+        }
+        self.ended_sent = false;
+        let Some(mut config) = self.opened.clone() else { return false };
+        config.start = at;
+        if let Err(error) = self.sink.open(&config) {
+            self.fail(error);
+            return false;
+        }
+        self.sink.set_volume(self.options.volume);
+        self.opened = Some(config);
+        true
+    }
+
     /// Everything that depends on where playback continues from.
     fn reset_run(&mut self, time: f64) {
         self.queue.clear();
@@ -533,6 +554,7 @@ impl Worker {
         self.position_at = Instant::now();
         self.last_progress = Instant::now();
         self.ended_sent = false;
+        self.finished = false;
     }
 
     fn jump_target(&mut self, time: f64) {
@@ -652,13 +674,17 @@ impl Worker {
                 // From the keyframe at or before the target.
                 self.clip_next = self.clip.iter().rposition(|s| s.video && s.keyframe && s.pts <= time).unwrap_or(0);
                 let from = self.clip.get(self.clip_next).map(|s| s.dts).unwrap_or(0.0);
+                if !self.revive_sink(from) {
+                    self.sink.flush(from);
+                }
                 self.reset_run(from);
-                self.sink.flush(from);
             }
             Mode::Video => {
                 let time = time.clamp(0.0, (self.playlist.total.max(self.duration_of_list()) - 3.0).max(0.0));
+                if !self.revive_sink(time) {
+                    self.sink.flush(time);
+                }
                 self.jump_target(time);
-                self.sink.flush(time);
             }
             Mode::Live | Mode::Archive => {
                 let Source::Live { archive, .. } = self.source.clone() else { return Ok(()) };
@@ -800,7 +826,10 @@ impl Worker {
             Mode::Clip => self.clip.last().map(|s| s.pts + s.duration).unwrap_or(0.0),
             _ => self.edge_now(),
         };
-        let finished = ended || (self.ended_sent && self.queue.is_empty() && self.position >= duration - 1.0 && self.last_progress.elapsed().as_millis() > 600);
+        if ended {
+            self.finished = true;
+        }
+        let finished = self.finished || (self.ended_sent && self.queue.is_empty() && self.position >= duration - 1.0 && self.last_progress.elapsed().as_millis() > 600);
         let stalled = self.started && self.want_play && self.last_progress.elapsed().as_millis() > 900;
         let phase = if finished && matches!(self.mode, Mode::Video | Mode::Clip) {
             Phase::Ended

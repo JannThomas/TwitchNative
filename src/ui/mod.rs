@@ -149,6 +149,14 @@ pub trait Screen {
     fn key(&mut self, s: &mut Shared, key: Key, repeat: bool) -> Action;
     fn key_up(&mut self, _s: &mut Shared, _key: Key) {}
     fn text(&mut self, _s: &mut Shared, _text: &str) {}
+    /// What the screen's text field holds, when it has one that takes typing.
+    fn text_field(&self) -> Option<String> {
+        None
+    }
+    /// Replaces the field's contents (typing from a phone).
+    fn set_text(&mut self, _s: &mut Shared, _text: &str) {}
+    /// Enter on a phone's keyboard.
+    fn submit_text(&mut self, _s: &mut Shared) {}
     fn pointer(&mut self, _s: &mut Shared, _x: f32, _y: f32) {}
     fn click(&mut self, _s: &mut Shared, _x: f32, _y: f32) -> Action {
         Action::None
@@ -310,6 +318,22 @@ impl App {
 
     pub fn player(&mut self) -> Option<&mut player::PlayerScreen> {
         self.stack.last_mut().and_then(|screen| screen.as_player())
+    }
+
+    /// The text field on screen, for typing from the network.
+    pub fn text_field(&mut self) -> Option<String> {
+        top!(self).text_field()
+    }
+
+    pub fn set_text(&mut self, text: &str) {
+        self.dirty = true;
+        self.nav_focus = false;
+        top!(self).set_text(&mut self.s, text);
+    }
+
+    pub fn submit_text(&mut self) {
+        self.dirty = true;
+        top!(self).submit_text(&mut self.s);
     }
 
     /// A command from the network for what's playing. False when nothing is.

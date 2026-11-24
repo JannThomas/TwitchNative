@@ -957,6 +957,23 @@ impl Screen for Search {
         self.changed(s);
     }
 
+    fn text_field(&self) -> Option<String> {
+        Some(self.keyboard.text.clone())
+    }
+
+    fn set_text(&mut self, s: &mut Shared, text: &str) {
+        self.keyboard.text = text.chars().filter(|c| !c.is_control()).collect();
+        if self.focus == SearchFocus::Results {
+            self.focus = SearchFocus::Keyboard;
+        }
+        self.changed(s);
+    }
+
+    fn submit_text(&mut self, s: &mut Shared) {
+        self.run(s);
+        self.remember(s);
+    }
+
     fn pointer(&mut self, _s: &mut Shared, x: f32, y: f32) {
         if self.focus != SearchFocus::Results && self.keyboard.pointer(x, y) {
             self.focus = SearchFocus::Keyboard;
@@ -1448,6 +1465,23 @@ impl Screen for SignInScreen {
         }
     }
 
+    fn text_field(&self) -> Option<String> {
+        matches!(self.state, SignInState::NeedClientId).then(|| self.keyboard.text.clone())
+    }
+
+    fn set_text(&mut self, s: &mut Shared, text: &str) {
+        if matches!(self.state, SignInState::NeedClientId) {
+            self.keyboard.text = text.trim().to_lowercase();
+            s.animating = true;
+        }
+    }
+
+    fn submit_text(&mut self, s: &mut Shared) {
+        if matches!(self.state, SignInState::NeedClientId) {
+            self.submit_client_id(s);
+        }
+    }
+
     fn click(&mut self, s: &mut Shared, x: f32, y: f32) -> Action {
         if matches!(self.state, SignInState::NeedClientId) {
             if let KeyboardEvent::Done = self.keyboard.click(x, y) {
@@ -1536,7 +1570,7 @@ impl Screen for SignInScreen {
                     "1.  On a computer, open dev.twitch.tv/console/apps and choose Register Your Application.",
                     "2.  Any name; OAuth Redirect URL http://localhost; Category “Application Integration”; Client Type “Public”.",
                     "3.  Open the new application and copy its Client ID.",
-                    "4.  Type it here — or run tools/set-client-id.sh on the Mac, which sends it to the TV.",
+                    "4.  Type it here (Shepherd's keyboard works) — or run tools/set-client-id.sh with it on the Mac.",
                 ];
                 let mut y = 330.0;
                 for step in steps {

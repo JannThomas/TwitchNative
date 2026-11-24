@@ -6,6 +6,8 @@ cd "$(dirname "$0")/.."
 TV="${TV:-10.0.1.180}"
 APP=/media/developer/apps/usr/palm/applications/co.fivesheep.twitchnative
 export PATH="/opt/homebrew/opt/rustup/bin:$PATH"
+# Your own Twitch Client ID, if tools/set-client-id.sh saved one.
+[ -f .twitch-client-id ] && export TWITCH_CLIENT_ID="$(cat .twitch-client-id)"
 cargo build --release --target armv7-unknown-linux-gnueabi
 rm -rf build/stage && mkdir -p build/stage
 cp -R pkg/appinfo.json pkg/icon.png pkg/largeIcon.png pkg/fonts build/stage/

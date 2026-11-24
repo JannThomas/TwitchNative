@@ -255,7 +255,7 @@ mod tv {
                     }
                     starfish::EVENT_VIDEO_INFO => {
                         let info: serde_json::Value = serde_json::from_str(&event.text).unwrap_or_default();
-                        let find = |name: &str| info[name].as_u64().or_else(|| info["videoInfo"][name].as_u64()).unwrap_or(0) as u32;
+                        let find = |name: &str| info["video"][name].as_u64().or_else(|| info[name].as_u64()).unwrap_or(0) as u32;
                         let size = (find("width"), find("height"));
                         log!("sink: video info {}", event.text.chars().take(200).collect::<String>());
                         if size.0 > 0 && size != self.size {
