@@ -211,6 +211,8 @@ pub struct PlayerScreen {
     comments: VecDeque<api::Comment>,
     comments_until: f64,
     comments_loading: bool,
+    /// Recent recorded-chat messages, to drop the ones pages repeat.
+    comments_seen: VecDeque<(i64, String, String)>,
     comments_jumps: u64,
     chapters: Vec<api::Chapter>,
     seen_notice: u64,
@@ -279,6 +281,7 @@ impl PlayerScreen {
             comments: VecDeque::new(),
             comments_until: 0.0,
             comments_loading: false,
+            comments_seen: VecDeque::new(),
             comments_jumps: 0,
             chapters: Vec::new(),
             seen_notice: 0,
@@ -393,6 +396,11 @@ impl PlayerScreen {
     /// live moment.
     fn start(&mut self, s: &mut Shared, at: Option<f64>) {
         self.dialog = None;
+        if s.background {
+            // Not while another app is in front: when this one comes back.
+            self.suspended = Some(at);
+            return;
+        }
         self.failed_at = None;
         self.engine = None;
         let settings = &s.store.data.settings;
@@ -1132,17 +1140,30 @@ impl Screen for PlayerScreen {
             TASK_COMMENTS => {
                 let Ok(result) = value.downcast::<(u64, f64, api::Result<Vec<api::Comment>>)>() else { return };
                 let (jumps, from, comments) = *result;
-                self.comments_loading = false;
+                // An answer from before a jump: the request after it is still running.
                 if jumps != self.state.jumps {
                     return;
                 }
+                self.comments_loading = false;
                 match comments {
                     Ok(comments) => {
-                        // Pages overlap at their first second.
+                        // Offsets are whole seconds: the next page starts at
+                        // this one's last second, so messages in it repeat —
+                        // dropped by what they say and who said it.
                         let last = comments.last().map(|c| c.offset).unwrap_or(from);
-                        let newest = self.comments.back().map(|c| c.offset).unwrap_or(f64::MIN);
-                        self.comments.extend(comments.into_iter().filter(|c| c.offset > newest && c.offset >= from));
-                        self.comments_until = if last > from { last + 1.0 } else { from + 30.0 };
+                        for comment in comments {
+                            let key = (comment.offset as i64, comment.name.clone(), comment.fragments.iter().map(|(text, _)| text.as_str()).collect::<String>());
+                            if comment.offset < from || self.comments_seen.contains(&key) {
+                                continue;
+                            }
+                            self.comments_seen.push_back(key);
+                            self.comments.push_back(comment);
+                        }
+                        while self.comments_seen.len() > 400 {
+                            self.comments_seen.pop_front();
+                        }
+                        // A page that didn't get past its first second: on to the next.
+                        self.comments_until = if last > from { last } else { from + 1.0 };
                     }
                     Err(_) => self.comments_until = from + 30.0,
                 }

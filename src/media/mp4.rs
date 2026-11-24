@@ -358,6 +358,10 @@ fn read_fragment(init: &Init, data: &[u8], moof_at: usize, traf: &[u8], out: &mu
         let version = trun.first().copied().unwrap_or(0);
         let flags = u32be(trun, 0) & 0xff_ffff;
         let count = u32be(trun, 4) as usize;
+        // A two-second fragment holds a few hundred samples at most.
+        if count > 100_000 {
+            return;
+        }
         let mut at = 8;
         if flags & 0x1 != 0 {
             offset = (base as i64 + u32be(trun, at) as i32 as i64).max(0) as usize;
@@ -443,10 +447,8 @@ pub fn parse_progressive(data: &[u8]) -> (Init, Vec<Sample>) {
         let mut time = 0u64;
         for entry in 0..u32be(stts, 4) as usize {
             let (run, delta) = (u32be(stts, 8 + entry * 8), u32be(stts, 12 + entry * 8));
-            for _ in 0..run {
-                if times.len() < count {
-                    times.push((time, delta));
-                }
+            for _ in 0..run.min((count - times.len()) as u32) {
+                times.push((time, delta));
                 time += delta as u64;
             }
         }
@@ -455,10 +457,8 @@ pub fn parse_progressive(data: &[u8]) -> (Init, Vec<Sample>) {
         for entry in 0..u32be(ctts, 4) as usize {
             let (run, raw) = (u32be(ctts, 8 + entry * 8), u32be(ctts, 12 + entry * 8));
             let shift = if version == 0 { raw as i64 } else { raw as i32 as i64 };
-            for _ in 0..run {
-                if shifts.len() < count {
-                    shifts.push(shift);
-                }
+            for _ in 0..run.min((count - shifts.len()) as u32) {
+                shifts.push(shift);
             }
         }
         let sync: std::collections::HashSet<u32> = (0..u32be(stss, 4) as usize).map(|entry| u32be(stss, 8 + entry * 4)).collect();

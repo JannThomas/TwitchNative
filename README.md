@@ -212,8 +212,9 @@ app's `starfish.rs` and `webos.rs` follow it. Found on this TV (webOS 10.3):
   declared and refuses larger.
 * `Seek("0")` empties the pipeline; samples are then fed from the pipeline's
   own zero plus a one-second lead, with content time carried as an offset.
-* After end-of-stream the pipeline takes no more data; replaying loads a new
-  one (about 140 ms).
+* After end-of-stream the pipeline takes no more data, so it is sent only
+  once everything fetched has been fed; replaying or seeking after it loads a
+  new pipeline (about 140 ms).
 * The TV takes the decoder back from a paused app after about three minutes
   (error 600, "resource is released by policy action") and unloads the
   pipeline. The engine keeps the position and loads a new pipeline when
@@ -242,11 +243,17 @@ streams in a category).
 * An ad break arriving mid-stream: asked for as the embedded player, no
   stream showed one while testing, so the fallbacks haven't had to run.
 * The Magic Remote's pointer.
-* Getting a new decoder after the TV took it away during a long pause (the
-  code path has run on the desktop, against a stand-in).
+* Getting a new decoder after the TV took it away during a long pause, and
+  joining the recording and the live playlist without emptying the decoder
+  (both have run on the desktop, against a stand-in that behaves like the
+  TV's decoder: `TN_TEST_LOSE=<seconds>` makes it "lose" the decoder that
+  long into a pause).
+* The accelerating skips and live/recording resume (desktop only so far).
 
 ## Not there (yet)
 
+* Leaving the player waits for the download in flight to give up, which on
+  a very slow connection can take several seconds.
 * Following a channel on Twitch, or writing in chat, from the TV.
 * Third-party emotes (BTTV, 7TV, FFZ), badges.
 * Automatic quality by connection speed: quality is the best under the cap

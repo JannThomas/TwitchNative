@@ -179,7 +179,6 @@ enum Mode {
 struct Queued {
     video: bool,
     pts: f64,
-    end: f64,
     data: Vec<u8>,
 }
 
@@ -230,9 +229,15 @@ struct Worker {
     ad_break: bool,
     clip: Vec<mp4::Sample>,
     clip_next: usize,
-    ended_sent: bool,
+    /// Everything there is has been fetched (a video's or clip's end, or a
+    /// live stream that's over): end-of-stream goes out once it's all fed.
+    all_fetched: bool,
+    /// The decoder has been told the stream ends; it takes nothing more.
+    eos_sent: bool,
     /// The decoder has shown the last frame.
     finished: bool,
+    /// The live broadcast is over (the playlist ended or is gone).
+    stream_over: bool,
     notices: u64,
     failures: u32,
     /// The TV took the decoder: playback waits, at `position`, for a new one.
@@ -286,8 +291,10 @@ impl Worker {
             ad_break: false,
             clip: Vec::new(),
             clip_next: 0,
-            ended_sent: false,
+            all_fetched: false,
+            eos_sent: false,
             finished: false,
+            stream_over: false,
             notices: 0,
             failures: 0,
             parked: false,
@@ -381,11 +388,9 @@ impl Worker {
                 self.jump_target(start);
             }
             Source::Clip { url } => {
-                let bytes = match self.download(&url) {
-                    Ok(bytes) => bytes,
-                    Err(Interrupted::Command) => return Ok(()),
-                    Err(Interrupted::Failed(error)) => return Err(error),
-                };
+                // Whole, before anything else: a seek pressed meanwhile is
+                // carried out once it's here.
+                let bytes = net::get_bytes(&url).map_err(|error| format!("Couldn't load the clip: {error}"))?;
                 let (init, samples) = mp4::parse_progressive(&bytes);
                 let video = init.video().ok_or("This clip has no picture this TV can play")?;
                 let duration = samples.last().map(|s| s.pts + s.duration).unwrap_or(0.0);
@@ -480,7 +485,16 @@ impl Worker {
 
     fn reload_playlist(&mut self) -> Result<(), String> {
         let url = self.variants().get(self.variant).map(|v| v.url.clone()).ok_or("no quality chosen")?;
-        let text = net::get_text(&url).map_err(|error| format!("Couldn't load the stream: {error}"))?;
+        let text = match net::get_text(&url) {
+            Ok(text) => text,
+            // A live stream's playlist goes away when the stream ends.
+            Err(error) if error.status == 404 && self.mode == Mode::Live && !self.playlist.segments.is_empty() => {
+                self.playlist.ended = true;
+                self.playlist_at = Instant::now();
+                return Ok(());
+            }
+            Err(error) => return Err(format!("Couldn't load the stream: {error}")),
+        };
         self.playlist = hls::parse_media(&text, &url);
         self.playlist_at = Instant::now();
         match self.mode {
@@ -505,6 +519,12 @@ impl Worker {
 
     fn duration_of_list(&self) -> f64 {
         self.playlist.segments.last().map(|s| s.start + s.duration).unwrap_or(0.0)
+    }
+
+    /// Watching the live moment: the live playlist, near its edge (where
+    /// playback starts is a few segments back).
+    fn at_live(&self) -> bool {
+        self.mode == Mode::Live && !self.stream_over && self.edge_now() - self.position < 15.0
     }
 
     fn edge_now(&self) -> f64 {
@@ -544,10 +564,10 @@ impl Worker {
     /// Once told the stream is over, the decoder takes nothing more: a jump
     /// after that needs a fresh one. True when it was replaced.
     fn revive_sink(&mut self, at: f64) -> bool {
-        if !self.ended_sent {
+        if !self.eos_sent {
             return false;
         }
-        self.ended_sent = false;
+        self.eos_sent = false;
         let Some(mut config) = self.opened.clone() else { return false };
         config.start = at;
         if let Err(error) = self.sink.open(&config) {
@@ -568,8 +588,21 @@ impl Worker {
         self.position = time;
         self.position_at = Instant::now();
         self.last_progress = Instant::now();
-        self.ended_sent = false;
+        self.all_fetched = false;
         self.finished = false;
+    }
+
+    /// After a jump: a decoder ready for data from `self.position` — a new
+    /// one when the old is gone or has been told the stream ended, else the
+    /// old one emptied.
+    fn refresh_sink(&mut self) -> Result<(), String> {
+        if self.sink_stale {
+            return self.open_sink();
+        }
+        if !self.revive_sink(self.position) {
+            self.sink.flush(self.position);
+        }
+        Ok(())
     }
 
     fn jump_target(&mut self, time: f64) {
@@ -620,8 +653,8 @@ impl Worker {
     }
 
     fn opened_closed(&mut self) {
-        // Kept for clips, which reopen with the same shape; marked stale so
-        // `open_sink` makes a new decoder rather than flushing a dead one.
+        // Marked stale so the next jump makes a new decoder rather than
+        // flushing a dead one.
         self.sink_stale = true;
     }
 
@@ -634,33 +667,10 @@ impl Worker {
         }
         self.recoveries.push(now);
         self.parked = false;
+        self.sink_stale = true;
         let position = self.position;
         log!("player: getting a new decoder, continuing at {position:.1}");
-        match self.mode {
-            Mode::Clip => {
-                self.clip_next = self.clip.iter().rposition(|s| s.video && s.keyframe && s.pts <= position).unwrap_or(0);
-                let from = self.clip.get(self.clip_next).map(|s| s.dts).unwrap_or(0.0);
-                let mut config = self.opened.clone().ok_or("no decoder settings")?;
-                config.start = from;
-                self.sink.open(&config)?;
-                self.sink.set_volume(self.options.volume);
-                self.opened = Some(config);
-                self.sink_stale = false;
-                self.reset_run(from);
-            }
-            Mode::Live => {
-                // The segment list has moved on if this took long; the
-                // fetcher then continues from the recording or goes live.
-                self.reset_run(position);
-                self.open_sink()?;
-            }
-            Mode::Archive | Mode::Video => {
-                self.jump_target(position);
-                self.open_sink()?;
-            }
-        }
-        self.jumped();
-        Ok(())
+        self.relocate(position)
     }
 
     // ------------------------------------------------------------ commands
@@ -725,7 +735,7 @@ impl Worker {
     fn jumped(&mut self) {
         self.started = false;
         self.failures = 0;
-        let (position, at_live) = (self.position, self.mode == Mode::Live);
+        let (position, at_live) = (self.position, self.at_live());
         self.update(|state| {
             state.jumps += 1;
             state.position = position;
@@ -739,11 +749,17 @@ impl Worker {
 
     fn seek(&mut self, time: f64) -> Result<(), String> {
         if self.parked {
-            // No decoder to flush: move the place, and get one there.
-            self.position = time.max(0.0);
+            // No decoder to empty: get a new one there.
+            self.parked = false;
+            self.sink_stale = true;
             self.recoveries.clear();
-            return self.recover();
         }
+        self.relocate(time)
+    }
+
+    /// Continues playback from `time`, wherever that is: in the clip, the
+    /// video, the live playlist or the recording behind it.
+    fn relocate(&mut self, time: f64) -> Result<(), String> {
         match self.mode {
             Mode::Clip => {
                 let duration = self.clip.last().map(|s| s.pts + s.duration).unwrap_or(0.0);
@@ -751,42 +767,69 @@ impl Worker {
                 // From the keyframe at or before the target.
                 self.clip_next = self.clip.iter().rposition(|s| s.video && s.keyframe && s.pts <= time).unwrap_or(0);
                 let from = self.clip.get(self.clip_next).map(|s| s.dts).unwrap_or(0.0);
-                if !self.revive_sink(from) {
+                self.reset_run(from);
+                if self.sink_stale {
+                    let mut config = self.opened.clone().ok_or("no decoder settings")?;
+                    config.start = from;
+                    self.sink.open(&config)?;
+                    self.sink.set_volume(self.options.volume);
+                    self.opened = Some(config);
+                    self.sink_stale = false;
+                    self.eos_sent = false;
+                } else if !self.revive_sink(from) {
                     self.sink.flush(from);
                 }
-                self.reset_run(from);
             }
             Mode::Video => {
                 let time = time.clamp(0.0, (self.playlist.total.max(self.duration_of_list()) - 3.0).max(0.0));
-                if !self.revive_sink(time) {
-                    self.sink.flush(time);
-                }
                 self.jump_target(time);
+                self.refresh_sink()?;
             }
-            Mode::Live | Mode::Archive => {
-                let Source::Live { archive, .. } = self.source.clone() else { return Ok(()) };
-                if time >= self.edge_now() - 12.0 {
-                    return self.go_live();
-                }
-                match archive {
-                    Some(archive) => {
-                        self.enter_archive(&archive, time.max(0.0))?;
-                        self.sink.flush(self.position);
-                    }
-                    None => {
-                        // No recording: only what the live playlist still lists.
-                        let first = self.playlist.segments.iter().find(|s| !s.prefetch && self.segment_start(s) + s.duration > time).or(self.playlist.segments.first());
-                        match first.map(|s| (s.sequence, self.segment_start(s))) {
-                            Some((sequence, start)) => {
-                                self.next_sequence = Some(sequence);
-                                self.reset_run(start);
-                                self.sink.flush(start);
-                            }
-                            None => return Ok(()),
-                        }
-                        self.notice("This channel keeps no recordings: only the last moments can be rewound");
-                    }
-                }
+            Mode::Live | Mode::Archive => return self.relocate_live(time),
+        }
+        self.jumped();
+        Ok(())
+    }
+
+    fn relocate_live(&mut self, time: f64) -> Result<(), String> {
+        let Source::Live { archive, .. } = self.source.clone() else { return Ok(()) };
+        if time >= self.edge_now() - 12.0 && !self.stream_over {
+            return self.go_live();
+        }
+        // Still in the live playlist (the last half minute or so): from there.
+        if self.mode != Mode::Live && !self.stream_over {
+            let before = (self.mode, self.variant, self.playlist.clone());
+            self.mode = Mode::Live;
+            if self.choose_variant().and_then(|_| self.reload_playlist()).is_err() {
+                (self.mode, self.variant, self.playlist) = before;
+            }
+        }
+        if self.mode == Mode::Live {
+            let listed = self.playlist.segments.iter().filter(|s| !s.prefetch).find(|s| self.segment_start(s) + s.duration > time).map(|s| (s.sequence, self.segment_start(s)));
+            let covered = self.playlist.segments.first().is_some_and(|s| self.segment_start(s) <= time);
+            if let (Some((sequence, _)), true) = (listed, covered) {
+                self.reset_run(time);
+                self.next_sequence = Some(sequence);
+                self.skip_before = Some(time);
+                self.refresh_sink()?;
+                self.jumped();
+                return Ok(());
+            }
+        }
+        match archive {
+            Some(archive) => {
+                self.enter_archive(&archive, time.max(0.0))?;
+                self.refresh_sink()?;
+            }
+            None => {
+                // No recording: only what the live playlist still lists.
+                let first = self.playlist.segments.iter().find(|s| !s.prefetch).map(|s| (s.sequence, self.segment_start(s)));
+                let Some((sequence, start)) = first else { return Ok(()) };
+                self.reset_run(start);
+                self.next_sequence = Some(sequence);
+                self.skip_before = None;
+                self.refresh_sink()?;
+                self.notice("This channel keeps no recordings: only the last moments can be rewound");
             }
         }
         self.jumped();
@@ -794,27 +837,19 @@ impl Worker {
     }
 
     fn go_live(&mut self) -> Result<(), String> {
-        if !matches!(self.source, Source::Live { .. }) {
+        if !matches!(self.source, Source::Live { .. }) || self.stream_over {
             return Ok(());
         }
         if self.parked {
             self.parked = false;
             self.sink_stale = true;
-            self.mode = Mode::Live;
-            self.choose_variant()?;
-            self.reload_playlist()?;
-            self.start_at_edge();
-            self.skip_before = None;
-            self.open_sink()?;
-            self.jumped();
-            return Ok(());
         }
         self.mode = Mode::Live;
         self.choose_variant()?;
         self.reload_playlist()?;
         self.start_at_edge();
         self.skip_before = None;
-        self.sink.flush(self.position);
+        self.refresh_sink()?;
         self.jumped();
         Ok(())
     }
@@ -894,6 +929,11 @@ impl Worker {
         if fed_any {
             self.failures = 0;
         }
+        if self.all_fetched && !self.eos_sent && self.queue.is_empty() {
+            self.eos_sent = true;
+            self.sink.end_of_stream();
+            log!("player: end of stream at {:.2}", self.fetched_until);
+        }
         // Start once there's something to show: the decoder is full, or the
         // first stretch has been handed over.
         let fed_ahead = self.queue.front().map(|s| s.pts).unwrap_or(self.fetched_until) - self.position;
@@ -931,14 +971,19 @@ impl Worker {
         let duration = match self.mode {
             Mode::Video => self.playlist.total.max(self.duration_of_list()),
             Mode::Clip => self.clip.last().map(|s| s.pts + s.duration).unwrap_or(0.0),
+            // Over: the clock stops at the end.
+            _ if self.stream_over => self.live_edge,
             _ => self.edge_now(),
         };
         if ended {
             self.finished = true;
         }
-        let finished = self.finished || (self.ended_sent && self.queue.is_empty() && self.position >= duration - 1.0 && self.last_progress.elapsed().as_millis() > 600);
+        // Over: the decoder says so, or it has everything and has stopped
+        // near the end of it.
+        let finished = self.finished || (self.eos_sent && self.position >= self.fetched_until - 1.0 && self.last_progress.elapsed().as_millis() > 600);
         let stalled = self.started && self.want_play && self.last_progress.elapsed().as_millis() > 900;
-        let phase = if finished && matches!(self.mode, Mode::Video | Mode::Clip) {
+        let can_end = matches!(self.mode, Mode::Video | Mode::Clip) || self.stream_over;
+        let phase = if finished && can_end {
             Phase::Ended
         } else if !self.want_play {
             Phase::Paused
@@ -953,10 +998,11 @@ impl Worker {
         };
         let start = match (&self.source, self.mode) {
             (Source::Live { archive: Some(_), .. }, _) => 0.0,
-            (Source::Live { .. }, _) => self.playlist.segments.first().map(|s| self.segment_start(s)).unwrap_or(self.position).min(self.position),
+            (Source::Live { .. }, Mode::Live) => self.playlist.segments.first().map(|s| self.segment_start(s)).unwrap_or(self.position).min(self.position),
+            (Source::Live { .. }, _) => 0.0,
             _ => 0.0,
         };
-        let (position, buffered, ad_break, at_live) = (self.position, (self.fetched_until - self.position).max(0.0), self.ad_break, self.mode == Mode::Live);
+        let (position, buffered, ad_break, at_live) = (self.position, (self.fetched_until - self.position).max(0.0), self.ad_break, self.at_live());
         self.update(|state| {
             if !matches!(state.phase, Phase::Failed(_)) {
                 state.phase = match failed {
@@ -1064,7 +1110,7 @@ impl Worker {
         }
         self.failures = 0;
         let start = self.segment_start(&segment);
-        self.enqueue(samples, start);
+        self.enqueue(samples, start, segment.duration);
         self.next_sequence = Some(segment.sequence + 1);
         self.next_time = start + segment.duration;
     }
@@ -1105,15 +1151,28 @@ impl Worker {
         for attempt in 0..2 {
             let found = match self.mode {
                 Mode::Live => {
-                    let wanted = self.next_sequence?;
-                    let first = self.playlist.segments.first().map(|s| s.sequence).unwrap_or(0);
-                    if wanted < first {
-                        // Paused or stalled past what the live list still has.
-                        self.fell_behind();
-                        return None;
+                    // Opened before the stream listed anything: start at its edge once it does.
+                    if self.next_sequence.is_none() && self.playlist.segments.iter().any(|s| !s.prefetch) {
+                        self.start_at_edge();
                     }
-                    let low_latency = self.options.low_latency;
-                    self.playlist.segments.iter().find(|s| s.sequence == wanted && (!s.prefetch || low_latency)).cloned()
+                    match self.next_sequence {
+                        None => None,
+                        Some(wanted) => {
+                            let first = self.playlist.segments.first().map(|s| s.sequence).unwrap_or(0);
+                            if wanted < first {
+                                // Paused or stalled past what the live list still has.
+                                self.fell_behind();
+                                return None;
+                            }
+                            let low_latency = self.options.low_latency;
+                            let found = self.playlist.segments.iter().find(|s| s.sequence == wanted && (!s.prefetch || low_latency)).cloned();
+                            if found.is_none() && self.playlist.ended && !self.playlist.segments.iter().any(|s| s.sequence >= wanted) {
+                                self.stream_ended();
+                                return None;
+                            }
+                            found
+                        }
+                    }
                 }
                 _ => {
                     let time = self.next_time;
@@ -1132,6 +1191,10 @@ impl Worker {
                 _ => 4000,
             };
             if self.mode != Mode::Live && self.playlist.ended {
+                if self.mode == Mode::Archive && !self.stream_over {
+                    // The recording is complete: the stream has ended.
+                    self.stream_ended();
+                }
                 self.finish();
                 return None;
             }
@@ -1147,7 +1210,7 @@ impl Worker {
                 self.catch_up_to_live();
                 return None;
             }
-            if self.mode == Mode::Live && self.playlist.segments.is_empty() && self.playlist.ended {
+            if self.mode == Mode::Live && self.playlist.ended && self.next_sequence.is_none_or(|wanted| !self.playlist.segments.iter().any(|s| s.sequence >= wanted)) {
                 self.stream_ended();
                 return None;
             }
@@ -1155,28 +1218,34 @@ impl Worker {
         None
     }
 
+    /// Nothing more to fetch; end-of-stream follows once the queue is fed.
     fn finish(&mut self) {
-        if !self.ended_sent {
-            self.ended_sent = true;
-            self.sink.end_of_stream();
+        if !self.all_fetched {
+            self.all_fetched = true;
             log!("player: all segments fetched");
         }
         std::thread::sleep(Duration::from_millis(60));
     }
 
     fn stream_ended(&mut self) {
-        self.notice("The stream has ended");
+        if !self.stream_over {
+            self.stream_over = true;
+            self.notice("The stream has ended");
+        }
         self.finish();
-        self.update(|state| state.phase = Phase::Ended);
     }
 
     /// The recording has no more: continue in the live playlist where it
     /// lines up, or at its edge.
     fn catch_up_to_live(&mut self) {
         let time = self.next_time;
+        let before = (self.variant, self.playlist.clone());
         self.mode = Mode::Live;
-        if self.choose_variant().is_err() || self.reload_playlist().is_err() {
+        if self.choose_variant().and_then(|_| self.reload_playlist()).is_err() {
+            // Stay with the recording; try again at the next reload.
             self.mode = Mode::Archive;
+            (self.variant, self.playlist) = before;
+            self.playlist_at = Instant::now();
             return;
         }
         let aligned = self.playlist.segments.iter().find(|s| !s.prefetch && self.segment_start(s) + s.duration > time + 0.05).map(|s| s.sequence);
@@ -1188,7 +1257,9 @@ impl Worker {
             _ => {
                 // A gap between the recording and what's live now.
                 self.start_at_edge();
-                self.sink.flush(self.position);
+                if let Err(error) = self.refresh_sink() {
+                    self.fail(error);
+                }
                 self.jumped();
             }
         }
@@ -1217,15 +1288,17 @@ impl Worker {
                     }
                     _ => {
                         // The recording isn't there yet (or at all): back to live.
-                        let _ = self.go_live();
-                        self.notice("Back to live: this moment isn't in the recording yet");
+                        match self.go_live() {
+                            Ok(()) => self.notice("Back to live: this moment isn't in the recording yet"),
+                            Err(error) => self.fail(error),
+                        }
                     }
                 }
             }
-            None => {
-                let _ = self.go_live();
-                self.notice("Back to live: this channel keeps no recordings to continue from");
-            }
+            None => match self.go_live() {
+                Ok(()) => self.notice("Back to live: this channel keeps no recordings to continue from"),
+                Err(error) => self.fail(error),
+            },
         }
     }
 
@@ -1276,7 +1349,9 @@ impl Worker {
                 Some(sequence) => self.next_sequence = Some(sequence),
                 None => {
                     self.start_at_edge();
-                    self.sink.flush(self.position);
+                    if let Err(error) = self.refresh_sink() {
+                        self.fail(error);
+                    }
                     self.jumped();
                 }
             }
@@ -1298,12 +1373,20 @@ impl Worker {
     }
 
     /// Puts a segment's samples on the queue, on the content timeline.
-    fn enqueue(&mut self, samples: Vec<mp4::Sample>, segment_start: f64) {
+    fn enqueue(&mut self, samples: Vec<mp4::Sample>, segment_start: f64, segment_duration: f64) {
         let Some(first_dts) = samples.first().map(|s| s.dts) else { return };
         let expected = self.fetched_until;
+        // Samples before this (content time) are already fed: dropped.
+        let mut fed_until = f64::MIN;
         let offset = match self.run_offset {
             // The run continues: this segment follows the last one.
             Some(offset) if (first_dts + offset - expected).abs() < 0.5 => offset,
+            // Another source on the same timeline (live ↔ the recording, a
+            // copy without ads): its segment covers where the last one ended.
+            Some(_) if segment_start - 0.5 <= expected && expected < segment_start + segment_duration => {
+                fed_until = expected;
+                segment_start - first_dts
+            }
             _ => {
                 let offset = segment_start - first_dts;
                 // A break in the stream's own timeline mid-play (after an ad
@@ -1311,17 +1394,19 @@ impl Worker {
                 if self.run_offset.is_some() && (segment_start - expected).abs() > 0.5 {
                     log!("player: timeline jumps from {expected:.2} to {segment_start:.2}");
                     self.reset_run(segment_start);
-                    self.sink.flush(segment_start);
+                    if let Err(error) = self.refresh_sink() {
+                        self.fail(error);
+                    }
                     self.jumped();
                 }
                 offset
             }
         };
         self.run_offset = Some(offset);
-        // After a jump: from the last keyframe at or before the target.
         let mut from_dts = f64::MIN;
         let mut from_pts = f64::MIN;
         if let Some(target) = self.skip_before.take() {
+            // After a jump: from the last keyframe at or before the target.
             let keyframe = samples.iter().filter(|s| s.video && s.keyframe && s.pts + offset <= target + 0.01).last().or_else(|| samples.iter().find(|s| s.video && s.keyframe));
             if let Some(keyframe) = keyframe {
                 from_dts = keyframe.dts;
@@ -1329,6 +1414,17 @@ impl Worker {
                 self.position = keyframe.pts + offset;
                 self.sink.rebase(self.position);
             }
+        } else if fed_until > f64::MIN {
+            // Joining another source: the picture resumes at its first
+            // keyframe after what's fed (a decoder can't start mid-way),
+            // the sound right where it left off.
+            if let Some(keyframe) = samples.iter().find(|s| s.video && s.keyframe && s.pts + offset >= fed_until - 0.01) {
+                from_dts = keyframe.dts;
+            } else {
+                from_dts = f64::MAX;
+            }
+            from_pts = fed_until - offset;
+            log!("player: joining another source at {fed_until:.2}");
         }
         let mut until = self.fetched_until;
         for sample in samples {
@@ -1338,10 +1434,9 @@ impl Worker {
             let pts = sample.pts + offset;
             until = until.max(sample.dts + offset + sample.duration);
             self.queue_bytes += sample.data.len();
-            self.queue.push_back(Queued { video: sample.video, pts, end: pts + sample.duration, data: sample.data });
+            self.queue.push_back(Queued { video: sample.video, pts, data: sample.data });
         }
         self.fetched_until = until;
-        let _ = self.queue.back().map(|s| s.end);
     }
 
     fn queue_clip(&mut self) {
@@ -1350,7 +1445,7 @@ impl Worker {
         for sample in &self.clip[self.clip_next..end] {
             until = until.max(sample.dts + sample.duration);
             self.queue_bytes += sample.data.len();
-            self.queue.push_back(Queued { video: sample.video, pts: sample.pts, end: sample.pts + sample.duration, data: sample.data.clone() });
+            self.queue.push_back(Queued { video: sample.video, pts: sample.pts, data: sample.data.clone() });
         }
         self.clip_next = end;
         self.fetched_until = until;

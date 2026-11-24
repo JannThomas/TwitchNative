@@ -67,11 +67,14 @@ pub struct ClockSink {
     announced: bool,
     size: (u32, u32),
     paused_at: Option<std::time::Instant>,
+    /// Told the stream ends: like the TV's, it takes nothing more.
+    ended: bool,
+    reported_end: bool,
 }
 
 impl ClockSink {
     pub fn new() -> ClockSink {
-        ClockSink { playing: false, anchor: 0.0, since: std::time::Instant::now(), fed_until: 0.0, opened: false, announced: false, size: (0, 0), paused_at: None }
+        ClockSink { playing: false, anchor: 0.0, since: std::time::Instant::now(), fed_until: 0.0, opened: false, announced: false, size: (0, 0), paused_at: None, ended: false, reported_end: false }
     }
 
     fn now(&self) -> f64 {
@@ -87,6 +90,8 @@ impl Sink for ClockSink {
     fn open(&mut self, config: &SinkConfig) -> Result<(), String> {
         self.opened = true;
         self.announced = false;
+        self.ended = false;
+        self.reported_end = false;
         self.size = (config.width, config.height);
         self.anchor = config.start;
         self.fed_until = config.start;
@@ -95,7 +100,7 @@ impl Sink for ClockSink {
     }
 
     fn feed(&mut self, _video: bool, pts: f64, _data: &[u8]) -> Fed {
-        if !self.opened {
+        if !self.opened || self.ended {
             return Fed::Error;
         }
         // A decoder holds a few seconds; so does this.
@@ -121,6 +126,8 @@ impl Sink for ClockSink {
     }
 
     fn flush(&mut self, to: f64) {
+        self.ended = false;
+        self.reported_end = false;
         self.anchor = to;
         self.fed_until = to;
         self.since = std::time::Instant::now();
@@ -144,6 +151,10 @@ impl Sink for ClockSink {
                 return vec![SinkEvent::Lost];
             }
         }
+        if self.opened && self.ended && !self.reported_end && self.now() >= self.fed_until - 0.05 {
+            self.reported_end = true;
+            return vec![SinkEvent::Ended];
+        }
         if self.opened && !self.announced && self.fed_until > self.anchor {
             self.announced = true;
             return vec![SinkEvent::VideoSize(self.size.0, self.size.1)];
@@ -152,7 +163,9 @@ impl Sink for ClockSink {
     }
 
     fn set_volume(&mut self, _volume: u32) {}
-    fn end_of_stream(&mut self) {}
+    fn end_of_stream(&mut self) {
+        self.ended = true;
+    }
     fn close(&mut self) {
         self.opened = false;
     }

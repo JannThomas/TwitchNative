@@ -72,6 +72,8 @@ pub struct Shared {
     pub generation: u64,
     refresh_live: bool,
     refresh_followed: bool,
+    /// Another app is in front: nothing may take the decoder.
+    pub background: bool,
 }
 
 impl Shared {
@@ -243,6 +245,7 @@ impl App {
             generation: 0,
             refresh_live: false,
             refresh_followed: false,
+            background: false,
         };
         let mut app = App {
             s,
@@ -484,12 +487,14 @@ impl App {
                 self.apply(action);
             }
             Event::Background => {
+                self.s.background = true;
                 for screen in self.stack.iter_mut() {
                     screen.background(&mut self.s);
                 }
                 self.s.store.save();
             }
             Event::Foreground => {
+                self.s.background = false;
                 for screen in self.stack.iter_mut() {
                     screen.foreground(&mut self.s);
                 }

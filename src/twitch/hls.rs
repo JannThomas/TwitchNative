@@ -116,7 +116,7 @@ pub fn parse_date(text: &str) -> Option<f64> {
     let num = |range: std::ops::Range<usize>| text.get(range)?.parse::<i64>().ok();
     let (year, month, day) = (num(0..4)?, num(5..7)?, num(8..10)?);
     let (hour, minute) = (num(11..13)?, num(14..16)?);
-    let rest = &text[17..];
+    let rest = text.get(17..)?;
     let end = rest.find(|c: char| !(c.is_ascii_digit() || c == '.')).unwrap_or(rest.len());
     let seconds: f64 = rest[..end].parse().ok()?;
     // Days from civil (Howard Hinnant).
@@ -274,6 +274,7 @@ mod tests {
         assert_eq!(parse_date("1970-01-02T00:00:00Z"), Some(86_400.0));
         assert_eq!(parse_date("2026-11-24T15:38:43.946Z").map(|t| (t * 1000.0).round()), Some(1_795_534_723_946.0));
         assert_eq!(parse_date("1970-01-01T01:00:00+01:00"), Some(0.0));
+        assert_eq!(parse_date("2026-11-24T15:38ü4.946Z"), None, "a character across byte 17");
     }
 
     #[test]
