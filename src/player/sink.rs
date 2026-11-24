@@ -126,7 +126,7 @@ impl Sink for ClockSink {
     }
 
     fn flush(&mut self, to: f64) {
-        self.ended = false;
+        // Like the TV's: after end-of-stream only a new one takes data.
         self.reported_end = false;
         self.anchor = to;
         self.fed_until = to;

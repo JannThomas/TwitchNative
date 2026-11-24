@@ -488,9 +488,11 @@ impl Worker {
         let text = match net::get_text(&url) {
             Ok(text) => text,
             // A live stream's playlist goes away when the stream ends.
-            Err(error) if error.status == 404 && self.mode == Mode::Live && !self.playlist.segments.is_empty() => {
-                self.playlist.ended = true;
+            // (Replaced, not marked: what's loaded may be the recording's list.)
+            Err(error) if error.status == 404 && self.mode == Mode::Live && self.ever_played() => {
+                self.playlist = hls::MediaPlaylist { ended: true, ..Default::default() };
                 self.playlist_at = Instant::now();
+                self.stream_over = true;
                 return Ok(());
             }
             Err(error) => return Err(format!("Couldn't load the stream: {error}")),
@@ -625,10 +627,11 @@ impl Worker {
             live: self.mode == Mode::Live,
             start: self.position,
         };
-        if !self.sink_stale && self.opened.as_ref().is_some_and(|open| open.codec == config.codec && open.fps == config.fps && open.width == config.width) {
+        if !self.sink_stale && !self.eos_sent && self.opened.as_ref().is_some_and(|open| open.codec == config.codec && open.fps == config.fps && open.width == config.width) {
             self.sink.flush(self.position);
         } else {
             self.sink_stale = false;
+            self.eos_sent = false;
             self.sink.open(&config)?;
             self.sink.set_volume(self.options.volume);
             self.opened = Some(config);
@@ -824,7 +827,10 @@ impl Worker {
             None => {
                 // No recording: only what the live playlist still lists.
                 let first = self.playlist.segments.iter().find(|s| !s.prefetch).map(|s| (s.sequence, self.segment_start(s)));
-                let Some((sequence, start)) = first else { return Ok(()) };
+                let Some((sequence, start)) = first else {
+                    self.notice(if self.stream_over { "The stream has ended" } else { "Nothing of the stream can be played from there" });
+                    return Ok(());
+                };
                 self.reset_run(start);
                 self.next_sequence = Some(sequence);
                 self.skip_before = None;
@@ -837,7 +843,11 @@ impl Worker {
     }
 
     fn go_live(&mut self) -> Result<(), String> {
-        if !matches!(self.source, Source::Live { .. }) || self.stream_over {
+        if !matches!(self.source, Source::Live { .. }) {
+            return Ok(());
+        }
+        if self.stream_over {
+            self.notice("The stream has ended");
             return Ok(());
         }
         if self.parked {
