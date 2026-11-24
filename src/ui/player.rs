@@ -53,6 +53,8 @@ struct Meta {
     created: f64,
     /// A video's length, as Twitch lists it.
     duration: f64,
+    /// A video that is still being recorded: its end keeps moving.
+    recording: bool,
     clip_url: String,
     /// The broadcast a clip was cut from, and where.
     clip_video: Option<(String, f64)>,
@@ -302,6 +304,7 @@ impl PlayerScreen {
 
     /// Twitch has said what this is: decide where to start, asking if needed.
     fn decide_start(&mut self, s: &mut Shared) {
+        log!("player: {:?} known after {:.1} s", self.request, s.now - self.opened_at);
         let settings = s.store.data.settings.clone();
         match self.request.clone() {
             PlayRequest::Live { from_start, .. } => {
@@ -355,11 +358,13 @@ impl PlayerScreen {
                 }
                 // Where it was left — also when it was watched live, while
                 // it was being recorded.
-                let length = self.meta.duration;
+                // A recording still being made trails the live stream: being
+                // near its end now isn't having finished it.
+                let (length, recording) = (self.meta.duration, self.meta.recording);
                 let left = s
                     .store
                     .broadcast_position(&id)
-                    .filter(|w| w.position > 30.0 && (length <= 0.0 || w.position < length - 30.0))
+                    .filter(|w| w.position > 30.0 && (recording || length <= 0.0 || w.position < length - 30.0))
                     .map(|w| (w.position, w.kind == WatchKind::Live));
                 match (left, settings.resume) {
                     (Some((position, _)), ResumeMode::Always) => self.start(s, Some(position)),
@@ -688,6 +693,11 @@ impl PlayerScreen {
     }
 
     pub fn remote(&mut self, s: &mut Shared, command: RemoteCommand) -> bool {
+        // Leaving works also before anything plays (the start dialog is up).
+        if command == RemoteCommand::Stop {
+            self.leave = true;
+            return true;
+        }
         if self.engine.is_none() {
             return false;
         }
@@ -709,7 +719,7 @@ impl PlayerScreen {
                 self.seek_to(s, target);
             }
             RemoteCommand::Live => self.seek_to(s, f64::MAX),
-            RemoteCommand::Stop => self.leave = true,
+            RemoteCommand::Stop => {}
         }
         true
     }
@@ -1079,6 +1089,7 @@ impl Screen for PlayerScreen {
                         self.meta.thumbnail = video.thumbnail;
                         self.meta.created = video.created;
                         self.meta.duration = video.duration;
+                        self.meta.recording = video.recording;
                     }
                     MetaResult::Clip(Ok((clip, sources))) => {
                         self.meta.title = clip.title;
