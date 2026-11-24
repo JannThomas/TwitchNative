@@ -60,7 +60,6 @@ extern "C" {
     pub fn glGetUniformLocation(program: u32, name: *const c_char) -> i32;
     pub fn glUniform1i(location: i32, value: i32);
     pub fn glUniform1f(location: i32, value: f32);
-    pub fn glUniform2f(location: i32, x: f32, y: f32);
     pub fn glGenBuffers(count: i32, out: *mut u32);
     pub fn glBindBuffer(target: u32, buffer: u32);
     pub fn glBufferData(target: u32, size: isize, data: *const c_void, usage: u32);
@@ -76,7 +75,6 @@ extern "C" {
     pub fn glTexParameteri(target: u32, name: u32, value: i32);
     pub fn glPixelStorei(name: u32, value: i32);
     pub fn glReadPixels(x: i32, y: i32, w: i32, h: i32, format: u32, kind: u32, data: *mut c_void);
-    pub fn glGetError() -> u32;
 }
 
 #[cfg(not(target_arch = "arm"))]

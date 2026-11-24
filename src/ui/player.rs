@@ -19,6 +19,23 @@ const TASK_COMMENTS: u32 = 3;
 const TASK_VIEWERS: u32 = 4;
 
 /// What's known about the thing being played.
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn skips_grow_with_presses_in_a_row() {
+        let steps: Vec<f64> = (1..=13).map(|n| skip_step(10.0, n)).collect();
+        assert_eq!(steps, vec![10.0, 10.0, 10.0, 30.0, 30.0, 60.0, 60.0, 120.0, 120.0, 300.0, 300.0, 600.0, 600.0]);
+        assert_eq!(skip_step(5.0, 1), 5.0);
+        assert_eq!(skip_step(10.0, 0), 10.0);
+        // Twelve presses in a row cover about 25 minutes.
+        assert_eq!((1..=12).map(|n| skip_step(10.0, n)).sum::<f64>(), 1650.0);
+        assert_eq!(step_label(30.0), "30 s");
+        assert_eq!(step_label(120.0), "2 min");
+    }
+}
+
 #[derive(Clone, Debug, Default)]
 struct Meta {
     title: String,
@@ -34,6 +51,8 @@ struct Meta {
     archive: Option<String>,
     video_id: String,
     created: f64,
+    /// A video's length, as Twitch lists it.
+    duration: f64,
     clip_url: String,
     /// The broadcast a clip was cut from, and where.
     clip_video: Option<(String, f64)>,
@@ -129,6 +148,41 @@ pub enum RemoteCommand {
     Stop,
 }
 
+/// A run of skip presses, carried out once they stop coming.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Scrub {
+    target: f64,
+    /// When the last step was added.
+    at: f64,
+    /// Presses in this direction so far: the steps grow with them.
+    presses: u32,
+    forward: bool,
+    /// The size of the last step, for the label.
+    step: f64,
+}
+
+/// How far the `presses`-th press in a row skips, for a base step (the
+/// Skip step setting): three presses at the base, then growing — with
+/// 10 s: 10, 10, 10, 30, 30, 60, 60, 2:00, 2:00, 5:00, 5:00, then 10:00.
+fn skip_step(base: f64, presses: u32) -> f64 {
+    const GROWTH: [f64; 12] = [1.0, 1.0, 1.0, 3.0, 3.0, 6.0, 6.0, 12.0, 12.0, 30.0, 30.0, 60.0];
+    base * GROWTH[(presses.max(1) as usize - 1).min(GROWTH.len() - 1)]
+}
+
+/// A step's size as a label: "10 s", "2 min".
+fn step_label(seconds: f64) -> String {
+    if seconds >= 60.0 {
+        format!("{} min", (seconds / 60.0).round())
+    } else {
+        format!("{} s", seconds.round())
+    }
+}
+
+/// Held keys repeat every ~50 ms on LG's remote: count one press per this.
+const HELD_PRESS_SECONDS: f64 = 0.2;
+/// The jump happens once no step has been added for this long.
+const SCRUB_SETTLE_SECONDS: f64 = 0.8;
+
 pub struct PlayerScreen {
     id: u64,
     request: PlayRequest,
@@ -145,8 +199,8 @@ pub struct PlayerScreen {
     hud_shown: f32,
     button_hits: Vec<(usize, Rect)>,
     bar_rect: Rect,
-    /// A jump being dialled in: where to, and when the last step was added.
-    scrub: Option<(f64, f64)>,
+    /// A jump being dialled in with Left/Right (or Rewind/Fast-forward).
+    scrub: Option<Scrub>,
     /// Where playback was asked to go, until the engine reports from there.
     seeking: Option<(f64, u64, f64)>,
     chat_mode: ChatMode,
@@ -252,10 +306,11 @@ impl PlayerScreen {
         match self.request.clone() {
             PlayRequest::Live { from_start, .. } => {
                 let running = s.now - self.meta.started;
+                // Watched before — live, or its recording as a video.
                 let resume = s
                     .store
-                    .watched(WatchKind::Live, &self.meta.stream_id)
-                    .filter(|w| w.resumable() && w.position < running - 90.0)
+                    .live_position(&self.meta.stream_id, self.meta.archive.as_deref())
+                    .filter(|w| w.position > 30.0 && w.position < running - 90.0)
                     .map(|w| w.position);
                 if self.meta.archive.is_none() {
                     if from_start {
@@ -298,13 +353,25 @@ impl PlayerScreen {
                 if let Some(start) = start {
                     return self.start(s, Some(start));
                 }
-                let resume = s.store.watched(WatchKind::Video, &id).filter(|w| w.resumable()).map(|w| w.position);
-                match (resume, settings.resume) {
-                    (Some(position), ResumeMode::Always) => self.start(s, Some(position)),
-                    (Some(position), ResumeMode::Ask) => {
+                // Where it was left — also when it was watched live, while
+                // it was being recorded.
+                let length = self.meta.duration;
+                let left = s
+                    .store
+                    .broadcast_position(&id)
+                    .filter(|w| w.position > 30.0 && (length <= 0.0 || w.position < length - 30.0))
+                    .map(|w| (w.position, w.kind == WatchKind::Live));
+                match (left, settings.resume) {
+                    (Some((position, _)), ResumeMode::Always) => self.start(s, Some(position)),
+                    (Some((position, live)), ResumeMode::Ask) => {
+                        let detail = if live {
+                            format!("You stopped watching it live at {}", clock(position))
+                        } else {
+                            format!("You stopped at {}", clock(position))
+                        };
                         self.dialog = Some(Dialog {
                             title: self.meta.title.clone(),
-                            detail: format!("You stopped at {}", clock(position)),
+                            detail,
                             options: vec![(format!("Continue at {}", clock(position)), DialogChoice::StartAt(position)), ("Start over".to_string(), DialogChoice::StartAt(0.0))],
                             focus: 0,
                             hits: Vec::new(),
@@ -415,20 +482,34 @@ impl PlayerScreen {
     }
 
     /// Adds a step to the jump being dialled in; it's carried out when the
-    /// steps stop coming.
-    fn nudge(&mut self, s: &mut Shared, seconds: f64) {
-        if self.engine.is_none() || self.is_live() && self.meta.archive.is_none() && seconds < 0.0 && self.state.duration - self.state.start < 5.0 {
+    /// steps stop coming. The steps grow the more presses come in a row in
+    /// the same direction; turning around starts small again. `from_presses`:
+    /// where a fresh run starts on the growth curve (Rewind and Fast-forward
+    /// start bigger than Left and Right). `held`: a key's auto-repeat.
+    fn nudge(&mut self, s: &mut Shared, forward: bool, from_presses: u32, held: bool) {
+        let rewindable = !self.is_live() || self.meta.archive.is_some() || self.state.duration - self.state.start >= 5.0;
+        if self.engine.is_none() || !forward && !rewindable {
             return;
         }
-        let from = self.scrub.map(|(target, _)| target).unwrap_or_else(|| self.position());
-        let target = (from + seconds).clamp(self.state.start, self.state.duration.max(self.state.start));
-        self.scrub = Some((target, s.now));
+        if held && self.scrub.is_some_and(|scrub| s.now - scrub.at < HELD_PRESS_SECONDS) {
+            return;
+        }
+        let base = s.store.data.settings.skip_seconds.max(1) as f64;
+        let (from, presses) = match self.scrub {
+            Some(scrub) if scrub.forward == forward => (scrub.target, (scrub.presses + 1).max(from_presses)),
+            Some(scrub) => (scrub.target, from_presses),
+            None => (self.position(), from_presses),
+        };
+        let step = skip_step(base, presses);
+        let signed = if forward { step } else { -step };
+        let target = (from + signed).clamp(self.state.start, self.state.duration.max(self.state.start));
+        self.scrub = Some(Scrub { target, at: s.now, presses, forward, step });
         self.show_hud(s);
     }
 
     fn commit_scrub(&mut self, s: &mut Shared) {
-        if let Some((target, _)) = self.scrub.take() {
-            self.seek_to(s, target);
+        if let Some(scrub) = self.scrub.take() {
+            self.seek_to(s, scrub.target);
         }
     }
 
@@ -457,11 +538,10 @@ impl PlayerScreen {
     }
 
     fn press(&mut self, s: &mut Shared, button: Button) -> Action {
-        let step = s.store.data.settings.skip_seconds as f64;
         match button {
-            Button::Restart => self.seek_to(s, self.state.start.min(0.0).max(0.0)),
-            Button::Back => self.nudge(s, -step),
-            Button::Forward => self.nudge(s, step),
+            Button::Restart => self.seek_to(s, self.state.start.max(0.0)),
+            Button::Back => self.nudge(s, false, 1, false),
+            Button::Forward => self.nudge(s, true, 1, false),
             Button::PlayPause => self.toggle(s),
             Button::Live => self.seek_to(s, f64::MAX),
             Button::Quality => self.quality_menu(s),
@@ -478,8 +558,8 @@ impl PlayerScreen {
                 if !self.meta.login.is_empty() {
                     let id = s.tasks.screen_id();
                     let screen = super::screens::ChannelScreen::new(s, id, &self.meta.login, &self.meta.channel, &self.meta.avatar);
-                    self.leave = true;
-                    return Action::Push(Box::new(screen));
+                    // The player goes: playback stops, its place is remembered.
+                    return Action::Replace(Box::new(screen));
                 }
             }
             Button::FullVideo => {
@@ -662,6 +742,7 @@ impl PlayerScreen {
                 position: self.position(),
                 duration: self.state.duration,
                 at: 0.0,
+                archive: if self.is_live() { self.meta.archive.clone() } else { None },
             },
             save,
         );
@@ -811,7 +892,7 @@ impl Screen for PlayerScreen {
         Some(self)
     }
 
-    fn key(&mut self, s: &mut Shared, key: Key, _repeat: bool) -> Action {
+    fn key(&mut self, s: &mut Shared, key: Key, repeat: bool) -> Action {
         if let Some(dialog) = &mut self.dialog {
             match key {
                 Key::Up if dialog.focus > 0 => dialog.focus -= 1,
@@ -834,7 +915,6 @@ impl Screen for PlayerScreen {
         if self.engine.is_none() {
             return if matches!(key, Key::Back | Key::Stop) { Action::Pop } else { Action::None };
         }
-        let step = s.store.data.settings.skip_seconds as f64;
         let visible = self.hud_visible(s);
         match key {
             Key::Stop => return Action::Pop,
@@ -861,8 +941,8 @@ impl Screen for PlayerScreen {
                 }
             }
             Key::PlayPause => self.toggle(s),
-            Key::Rewind => self.nudge(s, -3.0 * step),
-            Key::FastForward => self.nudge(s, 3.0 * step),
+            Key::Rewind => self.nudge(s, false, 4, repeat),
+            Key::FastForward => self.nudge(s, true, 4, repeat),
             Key::Red => self.cycle_chat(s),
             Key::Green => self.quality_menu(s),
             Key::Yellow => return self.press(s, Button::Favorite),
@@ -875,7 +955,7 @@ impl Screen for PlayerScreen {
             Key::ChannelDown => return self.zap(s, 1),
             Key::Left | Key::Right if !visible || self.hud_focus == HudFocus::Bar => {
                 self.hud_focus = HudFocus::Bar;
-                self.nudge(s, if key == Key::Left { -step } else { step });
+                self.nudge(s, key == Key::Right, 1, repeat);
             }
             Key::Ok if !visible => self.toggle(s),
             Key::Up | Key::Down if !visible => {
@@ -961,8 +1041,7 @@ impl Screen for PlayerScreen {
     }
 
     fn wheel(&mut self, s: &mut Shared, amount: f32) -> Action {
-        let step = s.store.data.settings.skip_seconds as f64;
-        self.nudge(s, if amount > 0.0 { step } else { -step });
+        self.nudge(s, amount > 0.0, 1, false);
         Action::None
     }
 
@@ -999,6 +1078,7 @@ impl Screen for PlayerScreen {
                         self.meta.game = video.game;
                         self.meta.thumbnail = video.thumbnail;
                         self.meta.created = video.created;
+                        self.meta.duration = video.duration;
                     }
                     MetaResult::Clip(Ok((clip, sources))) => {
                         self.meta.title = clip.title;
@@ -1074,7 +1154,6 @@ impl Screen for PlayerScreen {
     fn update(&mut self, s: &mut Shared) -> Action {
         if self.leave {
             self.leave = false;
-            // Opening the channel page keeps the player under it closed.
             return Action::Pop;
         }
         let Some(engine) = &self.engine else { return Action::None };
@@ -1091,8 +1170,8 @@ impl Screen for PlayerScreen {
                 s.toast(text);
             }
         }
-        if let Some((_, at)) = self.scrub {
-            if s.now - at > 0.7 {
+        if let Some(scrub) = self.scrub {
+            if s.now - scrub.at > SCRUB_SETTLE_SECONDS {
                 self.commit_scrub(s);
             }
         }
@@ -1373,7 +1452,7 @@ impl PlayerScreen {
         let span = (state.duration - state.start).max(1.0);
         let fraction = |time: f64| (((time - state.start) / span).clamp(0.0, 1.0)) as f32;
         let position = self.position();
-        let shown_position = self.scrub.map(|(target, _)| target).unwrap_or(position);
+        let shown_position = self.scrub.map(|scrub| scrub.target).unwrap_or(position);
         let bar_focused = self.hud_focus == HudFocus::Bar;
         let thickness = if bar_focused { 12.0 } else { 8.0 };
         let track = Rect::new(bar.x, bar.y - (thickness - 8.0) / 2.0, bar.w, thickness);
@@ -1392,18 +1471,23 @@ impl PlayerScreen {
         let knob = if bar_focused { 15.0 } else { 9.0 };
         s.r.shadow(Rect::new(knob_x - knob, bar.y + 4.0 - knob, knob * 2.0, knob * 2.0), knob, 8.0, Color::BLACK.alpha(0.5));
         s.r.rect(Rect::new(knob_x - knob, bar.y + 4.0 - knob, knob * 2.0, knob * 2.0), knob, Color::WHITE);
-        if let Some((target, _)) = self.scrub {
-            // Where the jump lands, over the knob.
+        if let Some(scrub) = self.scrub {
+            // Where the jump lands, over the knob, and how big the steps are now.
+            let target = scrub.target;
             let delta = target - position;
             let label = format!("{}  ({}{})", clock(target), if delta < 0.0 { "−" } else { "+" }, clock(delta.abs()));
             let width = s.r.text_width(&label, 26.0, Weight::Bold) + 36.0;
             let bubble = Rect::new((knob_x - width / 2.0).clamp(bar.x, bar.right() - width), bar.y - 76.0, width, 50.0);
             s.r.rect(bubble, 25.0, Color::WHITE);
             s.r.text(&label, bubble.x + 18.0, bubble.y + 9.0, 26.0, Weight::Bold, Color::BLACK, width);
-            let chapter = self.chapters.iter().rev().find(|c| c.start <= target).map(|c| c.title.clone());
-            if let Some(title) = chapter.filter(|t| !t.is_empty()) {
-                s.r.text_centered(&title, bubble.x + width / 2.0, bubble.y - 36.0, 22.0, Weight::Regular, TEXT, 600.0);
-            }
+            let arrows = if scrub.forward { "»" } else { "«" };
+            let steps = format!("{arrows} {} steps", step_label(scrub.step));
+            let chapter = self.chapters.iter().rev().find(|c| c.start <= target).map(|c| c.title.clone()).filter(|t| !t.is_empty());
+            let caption = match chapter {
+                Some(title) => format!("{title}  ·  {steps}"),
+                None => steps,
+            };
+            s.r.text_centered(&caption, bubble.x + width / 2.0, bubble.y - 36.0, 22.0, Weight::Bold, TEXT, 700.0);
         }
         let times_y = bar.y + 22.0;
         s.r.text(&clock(shown_position), bar.x, times_y, 24.0, Weight::Bold, TEXT, 300.0);

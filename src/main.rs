@@ -1,30 +1,14 @@
 /// The toolchain's glibc predates `getauxval` (2.16), which Rust's runtime
-/// calls: answer it from /proc/self/auxv.
+/// calls: answer it from /proc/self/auxv (pairs of 32-bit words).
 #[cfg(target_arch = "arm")]
 #[no_mangle]
 pub extern "C" fn getauxval(kind: std::ffi::c_ulong) -> std::ffi::c_ulong {
-    extern "C" {
-        fn open(path: *const std::ffi::c_char, flags: i32, ...) -> i32;
-        fn read(fd: i32, buf: *mut u8, n: usize) -> isize;
-        fn close(fd: i32) -> i32;
-    }
-    unsafe {
-        let fd = open(c"/proc/self/auxv".as_ptr(), 0);
-        if fd < 0 {
-            return 0;
-        }
-        let mut pair = [0u8; 8];
-        let mut found = 0;
-        while read(fd, pair.as_mut_ptr(), 8) == 8 {
-            let key = u32::from_ne_bytes([pair[0], pair[1], pair[2], pair[3]]);
-            if key as std::ffi::c_ulong == kind {
-                found = u32::from_ne_bytes([pair[4], pair[5], pair[6], pair[7]]) as std::ffi::c_ulong;
-                break;
-            }
-        }
-        close(fd);
-        found
-    }
+    let Ok(auxv) = std::fs::read("/proc/self/auxv") else { return 0 };
+    auxv.chunks_exact(8)
+        .map(|pair| (u32::from_ne_bytes([pair[0], pair[1], pair[2], pair[3]]), u32::from_ne_bytes([pair[4], pair[5], pair[6], pair[7]])))
+        .find(|(key, _)| *key as std::ffi::c_ulong == kind)
+        .map(|(_, value)| value as std::ffi::c_ulong)
+        .unwrap_or(0)
 }
 
 #[macro_use]
@@ -35,8 +19,6 @@ mod net;
 mod platform;
 mod player;
 mod remote;
-#[cfg(target_arch = "arm")]
-mod spike;
 mod store;
 mod twitch;
 mod ui;
@@ -211,12 +193,6 @@ fn main() {
     }
     // The TV's app manager passes the launch as JSON in the first argument.
     let launch: serde_json::Value = args.get(1).and_then(|a| serde_json::from_str(a).ok()).unwrap_or_default();
-    #[cfg(target_arch = "arm")]
-    if launch["parameters"]["spike"].as_bool() == Some(true) {
-        let login = launch["parameters"]["channel"].as_str().unwrap_or("twitch").to_string();
-        spike::run(login, launch["parameters"]["seconds"].as_u64().unwrap_or(25));
-        leave();
-    }
     run(&launch);
     leave();
 }

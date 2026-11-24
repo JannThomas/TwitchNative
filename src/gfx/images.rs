@@ -96,12 +96,9 @@ impl Images {
         Images { entries: HashMap::new(), queue, results, frame: 0, bytes: 0, changed: false }
     }
 
-    /// The picture at `url` if it's on the GPU, and how long it has been
-    /// (for fading in); starts fetching it otherwise.
-    pub fn get(&mut self, url: &str) -> Option<(Texture, f32)> {
-        self.get_sized(url, 1024)
-    }
-
+    /// The picture at `url` if it's on the GPU (at most `max_side` pixels
+    /// on its longer side), and how long it has been there (for fading in);
+    /// starts fetching it otherwise.
     pub fn get_sized(&mut self, url: &str, max_side: u32) -> Option<(Texture, f32)> {
         if url.is_empty() {
             return None;
@@ -167,16 +164,6 @@ impl Images {
                     self.bytes -= bytes;
                 }
             }
-        }
-    }
-
-    /// Drops a picture so it's fetched afresh (live previews go stale).
-    pub fn forget(&mut self, renderer: &mut Renderer, url: &str) {
-        if let Some(State::Ready { texture, bytes, .. }) = self.entries.get(url) {
-            let (texture, bytes) = (*texture, *bytes);
-            renderer.delete(texture);
-            self.bytes -= bytes;
-            self.entries.remove(url);
         }
     }
 

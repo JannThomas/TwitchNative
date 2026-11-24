@@ -119,9 +119,21 @@ pub struct Watched {
     pub duration: f64,
     /// When it was last watched, seconds since 1970.
     pub at: f64,
+    /// For a live broadcast: the ID of its recording (past broadcast), on the
+    /// same timeline — so either can continue where the other was left.
+    pub archive: Option<String>,
 }
 
 impl Watched {
+    /// Which broadcast this is: a live stream's recording, or the video itself.
+    pub fn broadcast(&self) -> Option<&str> {
+        match self.kind {
+            WatchKind::Live => self.archive.as_deref(),
+            WatchKind::Video => Some(&self.id),
+            WatchKind::Clip => None,
+        }
+    }
+
     pub fn progress(&self) -> f32 {
         if self.duration > 0.0 {
             (self.position / self.duration).clamp(0.0, 1.0) as f32
@@ -215,6 +227,7 @@ impl Store {
     }
 
     /// For tests: kept in memory only.
+    #[cfg(test)]
     pub fn in_memory() -> Store {
         Store { data: Data::default(), path: None }
     }
@@ -261,6 +274,21 @@ impl Store {
 
     pub fn watched(&self, kind: WatchKind, id: &str) -> Option<&Watched> {
         self.data.watched.iter().find(|w| w.kind == kind && w.id == id)
+    }
+
+    /// Where the past broadcast `video_id` was left: watched as a video, or
+    /// live while it was being recorded — whichever was more recent.
+    pub fn broadcast_position(&self, video_id: &str) -> Option<&Watched> {
+        // Newest first, so the first match is the latest.
+        self.data.watched.iter().find(|w| w.broadcast() == Some(video_id))
+    }
+
+    /// Where the live stream `stream_id` (recorded as `archive`) was left:
+    /// watched live, or its recording watched as a video.
+    pub fn live_position(&self, stream_id: &str, archive: Option<&str>) -> Option<&Watched> {
+        self.data.watched.iter().find(|w| {
+            (w.kind == WatchKind::Live && w.id == stream_id) || (archive.is_some() && w.broadcast() == archive)
+        })
     }
 
     /// Records where something was left; newest first. A live channel keeps
@@ -331,6 +359,21 @@ mod tests {
         store.remember(live("stream2"), false);
         assert_eq!(store.data.watched.len(), 1);
         assert_eq!(store.data.watched[0].id, "stream2");
+    }
+
+    #[test]
+    fn a_broadcast_continues_where_it_was_left_live_or_recorded() {
+        let mut store = Store::in_memory();
+        let live = Watched { kind: WatchKind::Live, id: "stream1".into(), login: "chan".into(), archive: Some("v9".into()), position: 3600.0, ..Default::default() };
+        store.remember(live, false);
+        // Its recording, opened later as a video: where the live stream was left.
+        assert_eq!(store.broadcast_position("v9").map(|w| w.position), Some(3600.0));
+        assert!(store.broadcast_position("other").is_none());
+        // Watched further as a video: that's newer, and the live stream finds it.
+        store.remember(video("v9", 4000.0), false);
+        assert_eq!(store.broadcast_position("v9").map(|w| w.position), Some(4000.0));
+        assert_eq!(store.live_position("stream1", Some("v9")).map(|w| w.position), Some(4000.0));
+        assert_eq!(store.live_position("stream1", None).map(|w| w.position), Some(3600.0));
     }
 
     #[test]

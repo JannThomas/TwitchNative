@@ -49,6 +49,7 @@ impl Init {
     pub fn video(&self) -> Option<&Track> {
         self.tracks.iter().find(|t| t.is_video())
     }
+    #[cfg(test)]
     pub fn audio(&self) -> Option<&Track> {
         self.tracks.iter().find(|t| t.codec == Codec::Aac)
     }

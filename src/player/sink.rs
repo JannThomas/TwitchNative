@@ -10,7 +10,9 @@ pub enum Fed {
     Error,
 }
 
+/// (The desktop stand-in only ever reports a size and losing the decoder.)
 #[derive(Clone, Debug, PartialEq)]
+#[cfg_attr(not(target_arch = "arm"), allow(dead_code))]
 pub enum SinkEvent {
     VideoSize(u32, u32),
     Ended,
@@ -200,7 +202,6 @@ mod tv {
                 width: config.width.max(1280),
                 height: config.height.max(720),
                 fps: config.fps,
-                live: config.live,
             })
             .ok_or("The TV's video player didn't start")?;
             pipeline.set_volume(self.volume);

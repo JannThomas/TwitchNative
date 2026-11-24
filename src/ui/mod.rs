@@ -45,10 +45,6 @@ impl Tasks {
         });
     }
 
-    pub fn sender(&self) -> Sender<Done> {
-        self.sender.clone()
-    }
-
     pub fn screen_id(&mut self) -> u64 {
         self.next_screen += 1;
         self.next_screen
@@ -136,12 +132,13 @@ pub enum PlayRequest {
 pub enum Action {
     None,
     Push(Box<dyn Screen>),
+    /// Closes this screen and opens another in its place.
+    Replace(Box<dyn Screen>),
     Pop,
     Play(PlayRequest),
     /// Focus leaves the screen upwards, into the navigation bar.
     FocusNav,
     Tab(Tab),
-    Exit,
 }
 
 pub trait Screen {
@@ -383,6 +380,13 @@ impl App {
                 self.stack.push(screen);
                 self.nav_focus = false;
             }
+            Action::Replace(screen) => {
+                if let Some(mut closing) = self.stack.pop() {
+                    closing.closing(&mut self.s);
+                }
+                self.stack.push(screen);
+                self.nav_focus = false;
+            }
             Action::Pop => {
                 if self.stack.is_empty() {
                     self.back_at_root();
@@ -405,7 +409,6 @@ impl App {
                 }
                 self.nav_focus = false;
             }
-            Action::Exit => self.quit = true,
         }
     }
 

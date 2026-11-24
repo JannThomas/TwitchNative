@@ -20,7 +20,12 @@ Not affiliated with Twitch.
   rewound by the last half minute.
 * **Where to start.** A running stream offers *Watch live*, *From the
   beginning* and — if you watched part of it — *Continue at …*. Videos offer
-  to continue where you stopped. Both can be set to always/never in Settings.
+  to continue where you stopped. A live stream and its recording (the past
+  broadcast) share their place: stop watching live, open the past broadcast
+  later, and it continues where the live stream was left — and the other way
+  round. Continue watching keeps one card per broadcast; once the stream is
+  over, its card opens the recording. Both offers can be set to always/never
+  in Settings.
 * **Ad breaks kept off the screen.** The stream is requested the way Twitch's
   embedded player does, which comes without stitched-in ads; if a break
   appears anyway, the app looks for a copy of the stream without it, and
@@ -34,16 +39,16 @@ Not affiliated with Twitch.
 * **Sign in** (optional) to see the channels you follow — see below.
 * **Continue watching**, quality choice, playback statistics (blue button),
   next/previous of your live channels with the channel keys.
-* **Remote control from the network**, used by Shepherd — see below.
+* **Remote control from the network**, e.g. from a phone — see below.
 
 ### The remote
 
 | Key | Browsing | Playing |
 |---|---|---|
-| Arrows, OK | Move, open | Left/Right: skip (steps add up, then jump). OK: pause. Up/Down: controls |
+| Arrows, OK | Move, open | Left/Right: skip — see below. OK: pause. Up/Down: controls |
 | Back | Back; twice on Home leaves | Hide controls, then leave |
 | Play, Pause, Stop | | Play, pause, leave |
-| Rewind, Fast-forward | | Three skip steps |
+| Rewind, Fast-forward | | Skip, starting with bigger steps |
 | Red | Remove from Continue watching | Chat: hide, beside the picture, over it |
 | Green | | Picture quality |
 | Yellow | Favourite | Favourite |
@@ -51,6 +56,14 @@ Not affiliated with Twitch.
 | Channel up/down | | Previous/next of your live channels |
 
 The Magic Remote's pointer and wheel are handled as well.
+
+**Skipping** gets faster the more you press. Presses in a row in one
+direction add up (the bar shows where you'll land and how big the steps are
+now), and the jump happens when you stop for a moment. The steps grow with
+the presses: with the 10-second skip step (Settings), three presses of 10 s,
+then 30 s, 1 min, 2 min, 5 min and 10 min, two presses each. Holding the key
+counts as pressing it five times a second. Turning around starts small
+again. Rewind and Fast-forward start at 30 s.
 
 ## Signing in
 
@@ -61,7 +74,7 @@ borrow anyone else's: it needs a Client ID of your own (free, once):
    name, OAuth Redirect URL `http://localhost`, Category *Application
    Integration*, Client Type *Public*.
 2. Copy the Client ID, then either type it on the TV (Settings → Account;
-   Shepherd's keyboard works there) or build it in:
+   a phone remote's keyboard works there) or build it in:
    `tools/set-client-id.sh <client id>`.
 3. Settings → Account shows a code and a QR code for twitch.tv/activate.
 
@@ -70,7 +83,10 @@ API. Everything else works signed out.
 
 ## Building and installing
 
-Needs macOS with Homebrew. Once:
+Needs macOS with Homebrew, and a rooted TV (Homebrew Channel) that takes SSH
+as root — the tools install and update over SSH. (The `.ipk` is an ordinary
+webOS package; installing it on a Developer Mode TV with LG's tools should
+work but hasn't been tried.) Once:
 
 ```sh
 brew install rustup sdl2
@@ -82,13 +98,23 @@ shasum -a 256 *.tar.bz2   # 954333694ab1fe1f7737e81a0be1e3188cdfffc1a119c81c86f5
 tar xjf *.tar.bz2
 ```
 
-`.cargo/config.toml` points at that toolchain by absolute path. Then:
+The tools find the toolchain there; elsewhere, set `WEBOS_SDK` to its
+`arm-webos-linux-gnueabi_sdk-buildroot` folder. Tell them your TV once:
+
+```sh
+mkdir -p ~/.config/twitchnative && echo 192.168.1.50 > ~/.config/twitchnative/tv-host
+```
+
+(or `TV=<address>` on each command). Then:
 
 ```sh
 tools/install.sh     # build, package (.ipk) and install on the TV — first time
 tools/deploy.sh      # afterwards: build and copy the binary into the installed app
-TV=10.0.1.181 tools/deploy.sh   # another TV (default 10.0.1.180, root over SSH)
+tools/deploy.sh --package-only   # just build build/co.fivesheep.twitchnative_<version>_arm.ipk
 ```
+
+To run Cargo yourself for the TV, `. tools/env.sh` first: it points Cargo
+at the toolchain's linker and sysroot.
 
 The package is written by `tools/mkipk.py` (no LG tools needed) and installed
 through the TV's developer installer, so the app lives in
@@ -103,8 +129,9 @@ updates keep it. Its log is `/tmp/twitchnative.log` on the TV.
 Esc = Back, Space = play/pause, `[` `]` = rewind/forward, F1–F4 = red, green,
 yellow, blue). There is no decoder there: playback runs against a clock, with
 the stream's preview as the picture, so everything but the video itself can
-be worked on. `cargo test` runs the unit tests; `cargo run -- probe` asks
-Twitch each kind of question once and prints what came back.
+be worked on. `cargo test` runs the unit tests (their stream segments in
+`testdata/` are synthetic, made with ffmpeg — see its README); `cargo run --
+probe` asks Twitch each kind of question once and prints what came back.
 
 `TN_SCRIPT` drives it without hands, for screenshots:
 
@@ -140,10 +167,10 @@ the TV's port **8779** — plain HTTP, for the home network:
 | `/key?name=<up, down, left, right, ok, back, red, …>` | A remote key |
 | `/text?set=<text>` | Replaces the text field's contents; `value=` appends, `submit=1` is Enter |
 
-**Shepherd** (the iPhone remote in `~/Developer/Private/Shepherd`) uses this:
-its now-playing bar and Live Activity show the stream's title, channel and
-picture, play/pause and skip exactly, the bar can be scrubbed — live streams
-included when they're recorded — and its keyboard types into the app's search.
+**Shepherd** (an iPhone remote for LG TVs) uses this: its now-playing bar
+and Live Activity show the stream's title, channel and picture, play/pause
+and skip exactly, the bar can be scrubbed — live streams included when
+they're recorded — and its keyboard types into the app's search.
 The TV also reports the app as playing to webOS (`com.webos.media`), since
 playback goes through the TV's own media pipeline.
 
@@ -215,6 +242,8 @@ streams in a category).
 * An ad break arriving mid-stream: asked for as the embedded player, no
   stream showed one while testing, so the fallbacks haven't had to run.
 * The Magic Remote's pointer.
+* Getting a new decoder after the TV took it away during a long pause (the
+  code path has run on the desktop, against a stand-in).
 
 ## Not there (yet)
 
@@ -228,6 +257,7 @@ streams in a category).
 ## Licence
 
 GPL-3.0-or-later (see `LICENSE`): the decoder path follows PlxNative's, which
-is under that licence. The bundled fonts — Inter and Noto Emoji, in
-`pkg/fonts` — are under the SIL Open Font License (`pkg/fonts/OFL.txt`).
+is under that licence. The bundled fonts in `pkg/fonts` are under the SIL
+Open Font License 1.1 (`pkg/fonts/OFL.txt`, notices in `pkg/fonts/NOTICE`):
+Inter © The Inter Project Authors, Noto Emoji © Google LLC.
 "Twitch" is a trademark of Twitch Interactive, Inc.

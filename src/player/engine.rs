@@ -38,7 +38,6 @@ pub enum Command {
     GoLive,
     /// The tallest picture to play; 0 for the best.
     Quality(u32),
-    Volume(u32),
     Stop,
 }
 
@@ -681,10 +680,6 @@ impl Worker {
             match command {
                 Command::Play => self.set_playing(true),
                 Command::Pause => self.set_playing(false),
-                Command::Volume(volume) => {
-                    self.options.volume = volume;
-                    self.sink.set_volume(volume);
-                }
                 other => {
                     disruptive = true;
                     keep.push_back(other);
@@ -983,11 +978,6 @@ impl Worker {
 
     fn ever_played(&self) -> bool {
         self.state.lock().map(|state| state.jumps > 0 || matches!(state.phase, Phase::Playing | Phase::Buffering | Phase::Paused)).unwrap_or(false)
-    }
-
-    fn stop_feeding(&mut self) {
-        self.queue.clear();
-        self.queue_bytes = 0;
     }
 
     fn wants_more(&self) -> bool {

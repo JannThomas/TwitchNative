@@ -321,7 +321,6 @@ impl Fonts {
         if max_lines == 0 {
             return lines;
         }
-        let mut rest_start = 0usize;
         'paragraphs: for paragraph in text.split('\n') {
             let paragraph_start = paragraph.as_ptr() as usize - text.as_ptr() as usize;
             let mut line = String::new();
@@ -334,9 +333,7 @@ impl Fonts {
                 }
                 if !line.is_empty() {
                     if lines.len() + 1 == max_lines {
-                        rest_start = word_start;
                         lines.push(format!("{line} {}", &text[word_start..]).replace('\n', " "));
-                        let _ = rest_start;
                         break 'paragraphs;
                     }
                     lines.push(std::mem::take(&mut line));

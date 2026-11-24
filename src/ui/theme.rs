@@ -11,7 +11,6 @@ pub const TEXT: Color = Color::hex(0xefeff1);
 pub const TEXT_DIM: Color = Color::hex(0xadadb8);
 pub const TEXT_FAINT: Color = Color::hex(0x7a7a85);
 pub const LIVE: Color = Color::hex(0xeb0400);
-pub const GOOD: Color = Color::hex(0x00c274);
 
 /// Left and right page margin: inside the part of the picture every TV shows.
 pub const MARGIN: f32 = 90.0;

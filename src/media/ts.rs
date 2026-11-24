@@ -168,6 +168,18 @@ pub fn parse_segment(data: &[u8]) -> Vec<Sample> {
             emit(kind, &pes.data, &mut samples);
         }
     }
+    // Timestamps are 33 bits of 90 kHz and wrap every 26.5 hours: a segment
+    // that straddles the wrap continues past it rather than jumping back.
+    const WRAP: f64 = 8_589_934_592.0 / 90_000.0;
+    let highest = samples.iter().map(|s| s.dts).fold(f64::MIN, f64::max);
+    if samples.iter().any(|s| highest - s.dts > WRAP / 2.0) {
+        for sample in &mut samples {
+            if highest - sample.dts > WRAP / 2.0 {
+                sample.dts += WRAP;
+                sample.pts += WRAP;
+            }
+        }
+    }
     samples.sort_by(|a, b| a.dts.total_cmp(&b.dts));
     // A picture lasts until the next one is due.
     let video: Vec<usize> = samples.iter().enumerate().filter(|(_, s)| s.video).map(|(i, _)| i).collect();
@@ -219,6 +231,48 @@ mod tests {
         let mut shifted = vec![0x00, 0x47, 0x12, 0x34, 0x56];
         shifted.extend_from_slice(whole);
         assert!(parse_segment(&shifted).iter().filter(|s| s.video).count() > 100);
+    }
+
+    #[test]
+    fn timestamps_continue_across_the_33_bit_wrap() {
+        // Rewrite the segment's timestamps to sit just before the wrap.
+        let mut data = include_bytes!("../../testdata/live-ts1.ts").to_vec();
+        // The wrap falls one second into the segment.
+        let first = parse_segment(&data).iter().map(|s| s.dts).fold(f64::MAX, f64::min);
+        let shift = (1u64 << 33) - 90_000 - (first * 90_000.0).round() as u64;
+        let mut at = 0;
+        while at + PACKET <= data.len() {
+            let packet = &mut data[at..at + PACKET];
+            at += PACKET;
+            if packet[1] & 0x40 == 0 || packet[3] & 0x10 == 0 {
+                continue;
+            }
+            let offset = 4 + if packet[3] & 0x20 != 0 { 1 + packet[4] as usize } else { 0 };
+            if offset + 19 > PACKET || packet[offset..offset + 3] != [0, 0, 1] {
+                continue;
+            }
+            let flags = packet[offset + 7];
+            for (present, field) in [(flags & 0x80 != 0, offset + 9), (flags & 0x40 != 0, offset + 14)] {
+                if !present {
+                    continue;
+                }
+                let b = &packet[field..field + 5];
+                let value = ((b[0] as u64 >> 1) & 7) << 30 | (b[1] as u64) << 22 | ((b[2] as u64 >> 1) & 0x7f) << 15 | (b[3] as u64) << 7 | (b[4] as u64 >> 1);
+                let moved = (value + shift) & ((1 << 33) - 1);
+                let marker = packet[field] & 0xf1;
+                packet[field] = marker | (((moved >> 30) & 7) << 1) as u8;
+                packet[field + 1] = (moved >> 22) as u8;
+                packet[field + 2] = ((((moved >> 15) & 0x7f) << 1) | 1) as u8;
+                packet[field + 3] = (moved >> 7) as u8;
+                packet[field + 4] = (((moved & 0x7f) << 1) | 1) as u8;
+            }
+        }
+        let samples = parse_segment(&data);
+        let video: Vec<&Sample> = samples.iter().filter(|s| s.video).collect();
+        assert!(video[0].dts > 95_000.0, "starts just before the wrap: {}", video[0].dts);
+        assert!(video.windows(2).all(|w| w[1].dts - w[0].dts < 0.1), "no jump back at the wrap");
+        let span = video.last().unwrap().dts - video[0].dts;
+        assert!((1.9..2.0).contains(&span), "span {span}");
     }
 
     /// `cargo test dump_ts -- --ignored`: the streams, to /tmp for ffprobe.

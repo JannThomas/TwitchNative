@@ -482,8 +482,9 @@ pub fn draw_card(s: &mut Shared, card: &Card, rect: Rect, focus: f32, is_focus: 
                     badge(s, label, thumb.x + 10.0, thumb.y + 10.0, Color::BLACK.alpha(0.75), false);
                 }
             }
-            if let Some(watched) = s.store.watched(WatchKind::Video, &video.id) {
-                let fraction = watched.progress();
+            // Watched before, as a video or live while it was recorded.
+            if let Some(watched) = s.store.broadcast_position(&video.id) {
+                let fraction = if video.duration > 0.0 { (watched.position / video.duration).clamp(0.0, 1.0) as f32 } else { watched.progress() };
                 progress_bar(s, Rect::new(thumb.x, thumb.y, thumb.w, thumb.h - 34.0), fraction);
             }
         }
@@ -494,22 +495,31 @@ pub fn draw_card(s: &mut Shared, card: &Card, rect: Rect, focus: f32, is_focus: 
             badge(s, "CLIP", thumb.x + 10.0, thumb.y + 10.0, Color::BLACK.alpha(0.75), false);
         }
         Card::Watched(watched) => {
+            let live_now = watched.kind == WatchKind::Live && s.live.contains_key(&watched.login.to_lowercase());
+            // A live stream that's over is its recording now.
+            let recording = watched.kind == WatchKind::Live && !live_now && watched.archive.is_some();
             let detail = match watched.kind {
+                WatchKind::Live if recording => format!("{} · stopped at {}", watched.name, clock(watched.position)),
                 WatchKind::Live => format!("{} · {}", watched.name, ago(watched.at, s.now)),
                 _ if watched.duration > 0.0 => format!("{} · {} left", watched.name, clock(watched.duration - watched.position)),
                 _ => watched.name.clone(),
             };
             let avatar_url = Some(watched.avatar.as_str()).filter(|a| !a.is_empty());
-            let thumbnail = if watched.kind == WatchKind::Live {
+            let thumbnail = if live_now {
                 format!("https://static-cdn.jtvnw.net/previews-ttv/live_user_{}-440x248.jpg?t={}", watched.login, (s.now / 240.0) as u64)
             } else {
                 watched.thumbnail.clone()
             };
             let thumb = wide(s, rect, focus, &thumbnail, avatar_url, &watched.title, &detail);
             match watched.kind {
+                WatchKind::Live if live_now => {
+                    badge(s, "LIVE", thumb.x + 10.0, thumb.y + 10.0, LIVE, false);
+                }
                 WatchKind::Live => {
-                    let live = s.live.contains_key(&watched.login.to_lowercase());
-                    badge(s, if live { "LIVE" } else { "CHANNEL" }, thumb.x + 10.0, thumb.y + 10.0, if live { LIVE } else { Color::BLACK.alpha(0.75) }, false);
+                    badge(s, if recording { "PAST BROADCAST" } else { "CHANNEL" }, thumb.x + 10.0, thumb.y + 10.0, Color::BLACK.alpha(0.75), false);
+                    if recording {
+                        badge(s, &clock(watched.position), thumb.right() - 10.0, thumb.bottom() - 40.0, Color::BLACK.alpha(0.75), true);
+                    }
                 }
                 _ => {
                     badge(s, &clock(watched.position), thumb.right() - 10.0, thumb.bottom() - 54.0, Color::BLACK.alpha(0.75), true);

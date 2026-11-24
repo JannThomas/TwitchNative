@@ -3,6 +3,10 @@ name = "twitchnative"
 version = "0.1.0"
 edition = "2021"
 license = "GPL-3.0-or-later"
+description = "An unofficial native Twitch player for LG webOS TVs"
+readme = "README.md"
+keywords = ["twitch", "webos", "lg", "tv", "player"]
+publish = false
 
 [dependencies]
 ureq = { version = "2", default-features = false, features = ["tls", "gzip"] }

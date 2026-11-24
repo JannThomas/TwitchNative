@@ -116,7 +116,6 @@ pub struct Config<'a> {
     pub width: u32,
     pub height: u32,
     pub fps: u32,
-    pub live: bool,
 }
 
 pub struct Pipeline {

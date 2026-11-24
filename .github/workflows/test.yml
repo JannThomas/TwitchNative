@@ -1,0 +1,15 @@
+name: Tests
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  test:
+    # The desktop build links Homebrew's SDL2; the TV build needs the webOS
+    # toolchain and isn't run here.
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: brew install sdl2
+      - run: cargo test

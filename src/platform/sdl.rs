@@ -19,8 +19,6 @@ extern "C" {
     fn SDL_GL_SwapWindow(window: *mut c_void);
     fn SDL_PollEvent(event: *mut c_void) -> c_int;
     fn SDL_Delay(ms: u32);
-    fn SDL_StartTextInput();
-    fn SDL_StopTextInput();
     fn SDL_GetWindowSize(window: *mut c_void, w: *mut c_int, h: *mut c_int);
 }
 
@@ -186,16 +184,6 @@ impl Window {
 
 pub fn delay(ms: u32) {
     unsafe { SDL_Delay(ms) }
-}
-
-pub fn text_input(on: bool) {
-    unsafe {
-        if on {
-            SDL_StartTextInput()
-        } else {
-            SDL_StopTextInput()
-        }
-    }
 }
 
 const SCANCODE_MASK: u32 = 1 << 30;

@@ -62,6 +62,10 @@ fn open(s: &mut Shared, card: &Card) -> Action {
             WatchKind::Live => {
                 if s.live.contains_key(&watched.login.to_lowercase()) {
                     Action::Play(PlayRequest::Live { login: watched.login.clone(), from_start: false })
+                } else if let Some(archive) = &watched.archive {
+                    // Over (or not known to be live): its recording, which
+                    // offers to continue where the live stream was left.
+                    Action::Play(PlayRequest::Video { id: archive.clone(), start: None })
                 } else {
                     let id = s.tasks.screen_id();
                     Action::Push(Box::new(ChannelScreen::new(s, id, &watched.login, &watched.name, &watched.avatar)))
@@ -223,12 +227,23 @@ impl Home {
             return;
         }
         self.generation = s.generation;
+        // One card per broadcast: watched live and as a recording is the
+        // same thing, and the newest entry says where it was left.
+        let mut seen: Vec<String> = Vec::new();
         let watched: Vec<Card> = s
             .store
             .data
             .watched
             .iter()
             .filter(|w| w.kind == WatchKind::Live || w.resumable())
+            .filter(|w| match w.broadcast() {
+                Some(broadcast) if seen.iter().any(|b| b == broadcast) => false,
+                Some(broadcast) => {
+                    seen.push(broadcast.to_string());
+                    true
+                }
+                None => true,
+            })
             .take(12)
             .cloned()
             .map(Card::Watched)

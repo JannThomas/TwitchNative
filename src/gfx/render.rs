@@ -10,7 +10,6 @@ use super::text::{Fonts, Weight};
 use std::ffi::{c_void, CString};
 
 pub const CANVAS_W: f32 = 1920.0;
-pub const CANVAS_H: f32 = 1080.0;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Color {
@@ -78,10 +77,6 @@ impl Rect {
     }
     pub fn bottom(&self) -> f32 {
         self.y + self.h
-    }
-    pub fn scaled(&self, factor: f32) -> Rect {
-        let (w, h) = (self.w * factor, self.h * factor);
-        Rect::new(self.x - (w - self.w) / 2.0, self.y - (h - self.h) / 2.0, w, h)
     }
 }
 
@@ -292,10 +287,6 @@ impl Renderer {
     /// previous value.
     pub fn set_opacity(&mut self, opacity: f32) -> f32 {
         std::mem::replace(&mut self.opacity, opacity.clamp(0.0, 1.0))
-    }
-
-    pub fn opacity(&self) -> f32 {
-        self.opacity
     }
 
     pub fn push_clip(&mut self, rect: Rect) {

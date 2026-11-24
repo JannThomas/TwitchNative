@@ -1,0 +1,14 @@
+Fonts bundled with Twitch Native, all under the SIL Open Font License 1.1
+(the full text is in OFL.txt):
+
+Inter-Regular.ttf, Inter-Bold.ttf
+  Inter, version 4.001. Copyright 2016-2020 The Inter Project Authors
+  (https://github.com/rsms/inter). Static instances at weights 400 and 700.
+
+NotoEmoji-Regular.ttf
+  Noto Emoji (monochrome), version 3.006. Copyright 2013-2026 Google LLC
+  (https://github.com/googlefonts/noto-emoji). No Reserved Font Name.
+
+Both files were taken from PlxNative's package
+(https://github.com/plxnative/plx-native, pkg/), which documents how they were
+cut from the upstream releases.
