@@ -1,0 +1,14 @@
+[target.armv7-unknown-linux-gnueabi]
+linker = "/Users/jannschafranek/webos-ndk/arm-webos-linux-gnueabi_sdk-buildroot/bin/arm-webos-linux-gnueabi-gcc"
+rustflags = [
+  "-C", "target-cpu=cortex-a9",
+  "-C", "target-feature=-neon",
+  "-C", "link-arg=--sysroot=/Users/jannschafranek/webos-ndk/arm-webos-linux-gnueabi_sdk-buildroot/arm-webos-linux-gnueabi/sysroot",
+  "-C", "link-arg=-Wl,-rpath-link,/Users/jannschafranek/webos-ndk/arm-webos-linux-gnueabi_sdk-buildroot/arm-webos-linux-gnueabi/sysroot/usr/lib",
+  "-C", "link-arg=-Wl,--gc-sections",
+]
+
+[env]
+CC_armv7_unknown_linux_gnueabi = "/Users/jannschafranek/webos-ndk/arm-webos-linux-gnueabi_sdk-buildroot/bin/arm-webos-linux-gnueabi-gcc"
+AR_armv7_unknown_linux_gnueabi = "/Users/jannschafranek/webos-ndk/arm-webos-linux-gnueabi_sdk-buildroot/bin/arm-webos-linux-gnueabi-ar"
+CFLAGS_armv7_unknown_linux_gnueabi = "--sysroot=/Users/jannschafranek/webos-ndk/arm-webos-linux-gnueabi_sdk-buildroot/arm-webos-linux-gnueabi/sysroot"

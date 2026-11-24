@@ -1,0 +1,16 @@
+{
+  "id": "co.fivesheep.twitchnative",
+  "version": "0.1.0",
+  "vendor": "FiveSheep",
+  "type": "native",
+  "main": "twitchnative",
+  "title": "Twitch Native",
+  "appDescription": "Unofficial native Twitch player - not affiliated with Twitch",
+  "icon": "icon.png",
+  "largeIcon": "largeIcon.png",
+  "iconColor": "#9146FF",
+  "nativeLifeCycleInterfaceVersion": 2,
+  "handlesRelaunch": false,
+  "transparent": true,
+  "requiredMemory": 160
+}
