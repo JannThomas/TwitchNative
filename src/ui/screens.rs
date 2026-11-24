@@ -1229,11 +1229,11 @@ impl SettingsScreen {
             Setting::Chat => (
                 "Chat",
                 match data.chat {
-                    ChatMode::Off => "Off".into(),
+                    ChatMode::Off => "Hidden".into(),
                     ChatMode::Overlay => "Over the picture".into(),
                     ChatMode::Side => "Beside the picture".into(),
                 },
-                "Where live chat shows when a stream opens. The red button switches it during playback.",
+                "Whether and where chat shows when a stream opens. The red button hides or shows it during playback.",
             ),
             Setting::ChatSize => ("Chat text size", format!("{}%", (data.chat_size * 100.0).round()), "How large chat messages are."),
             Setting::Stats => ("Playback statistics", on_off(data.show_stats), "Quality, buffer and delay in a corner during playback."),
@@ -1273,7 +1273,7 @@ impl SettingsScreen {
             Setting::Resume => data.resume = cycle(&[ResumeMode::Ask, ResumeMode::Always, ResumeMode::Never], data.resume, direction),
             Setting::Skip => data.skip_seconds = cycle(&[5, 10, 15, 30], data.skip_seconds, direction),
             Setting::LowLatency => data.low_latency = !data.low_latency,
-            Setting::Chat => data.chat = cycle(&[ChatMode::Overlay, ChatMode::Side, ChatMode::Off], data.chat, direction),
+            Setting::Chat => data.chat = cycle(&[ChatMode::Overlay, ChatMode::Off, ChatMode::Side], data.chat, direction),
             Setting::ChatSize => data.chat_size = cycle(&[0.85, 1.0, 1.15, 1.3], data.chat_size, direction),
             Setting::Stats => data.show_stats = !data.show_stats,
             Setting::RemoteControl => {

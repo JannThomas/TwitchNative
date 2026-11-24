@@ -506,10 +506,11 @@ impl PlayerScreen {
     }
 
     fn cycle_chat(&mut self, s: &mut Shared) {
+        // Hiding is one press away from either way of showing it.
         self.chat_mode = match self.chat_mode {
-            ChatMode::Off => ChatMode::Overlay,
-            ChatMode::Overlay => ChatMode::Side,
-            ChatMode::Side => ChatMode::Off,
+            ChatMode::Overlay => ChatMode::Off,
+            ChatMode::Off => ChatMode::Side,
+            ChatMode::Side => ChatMode::Overlay,
         };
         s.store.data.settings.chat = self.chat_mode;
         s.store.save();
@@ -520,7 +521,7 @@ impl PlayerScreen {
             self.chat = Some(chat::Chat::connect(&self.meta.login));
         }
         s.toast(match self.chat_mode {
-            ChatMode::Off => "Chat off",
+            ChatMode::Off => "Chat hidden",
             ChatMode::Overlay => "Chat over the picture",
             ChatMode::Side => "Chat beside the picture",
         });

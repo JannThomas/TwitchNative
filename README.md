@@ -26,7 +26,8 @@ Not affiliated with Twitch.
   appears anyway, the app looks for a copy of the stream without it, and
   failing that waits the break out with a note instead of showing it.
 * **Chat**: live chat with Twitch emotes, over the picture or beside a
-  smaller picture (red button); recorded broadcasts replay their chat.
+  smaller picture, or hidden (red button, or Settings → Chat); recorded
+  broadcasts replay their chat.
 * **Favourites on the TV** (yellow button on any stream, channel or
   category): live favourites on Home, all of them under Following. No account
   needed.
@@ -43,7 +44,7 @@ Not affiliated with Twitch.
 | Back | Back; twice on Home leaves | Hide controls, then leave |
 | Play, Pause, Stop | | Play, pause, leave |
 | Rewind, Fast-forward | | Three skip steps |
-| Red | Remove from Continue watching | Chat: over, beside, off |
+| Red | Remove from Continue watching | Chat: hide, beside the picture, over it |
 | Green | | Picture quality |
 | Yellow | Favourite | Favourite |
 | Blue / Info | Open the channel | Statistics |
