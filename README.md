@@ -187,6 +187,10 @@ app's `starfish.rs` and `webos.rs` follow it. Found on this TV (webOS 10.3):
   own zero plus a one-second lead, with content time carried as an offset.
 * After end-of-stream the pipeline takes no more data; replaying loads a new
   one (about 140 ms).
+* The TV takes the decoder back from a paused app after about three minutes
+  (error 600, "resource is released by policy action") and unloads the
+  pipeline. The engine keeps the position and loads a new pipeline when
+  playback is wanted again — at once if it happens while playing.
 * Event 0 is the position in nanoseconds (every 200 ms), 4 the picture's
   size, 18 an error, 23 unloaded, 28 the end.
 * Name lookups from several threads at once fail on the TV: `net.rs` does

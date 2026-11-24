@@ -221,6 +221,8 @@ struct Worker {
     want_play: bool,
     started: bool,
     opened: Option<SinkConfig>,
+    /// The decoder `opened` describes is gone.
+    sink_stale: bool,
     position: f64,
     position_at: Instant,
     last_progress: Instant,
@@ -234,6 +236,9 @@ struct Worker {
     finished: bool,
     notices: u64,
     failures: u32,
+    /// The TV took the decoder: playback waits, at `position`, for a new one.
+    parked: bool,
+    recoveries: Vec<Instant>,
     stop: bool,
 }
 
@@ -273,6 +278,7 @@ impl Worker {
             want_play: true,
             started: false,
             opened: None,
+            sink_stale: false,
             position: 0.0,
             position_at: Instant::now(),
             last_progress: Instant::now(),
@@ -285,6 +291,8 @@ impl Worker {
             finished: false,
             notices: 0,
             failures: 0,
+            parked: false,
+            recoveries: Vec::new(),
             stop: false,
         }
     }
@@ -326,6 +334,14 @@ impl Worker {
                 break;
             }
             self.pump();
+            // A lost decoder is replaced as soon as playback is wanted: at
+            // once while playing, on resume after a pause.
+            if self.parked && self.want_play {
+                if let Err(error) = self.recover() {
+                    self.fail(error);
+                }
+                continue;
+            }
             if self.wants_more() {
                 self.fetch_next();
             } else {
@@ -577,14 +593,74 @@ impl Worker {
             live: self.mode == Mode::Live,
             start: self.position,
         };
-        if self.opened.as_ref().is_some_and(|open| open.codec == config.codec && open.fps == config.fps && open.width == config.width) {
+        if !self.sink_stale && self.opened.as_ref().is_some_and(|open| open.codec == config.codec && open.fps == config.fps && open.width == config.width) {
             self.sink.flush(self.position);
         } else {
+            self.sink_stale = false;
             self.sink.open(&config)?;
             self.sink.set_volume(self.options.volume);
             self.opened = Some(config);
         }
         self.started = false;
+        Ok(())
+    }
+
+    /// The decoder is gone: keep the place and wait.
+    fn park(&mut self) {
+        if self.parked {
+            return;
+        }
+        log!("player: the TV took the decoder at {:.1} (playing: {})", self.position, self.want_play);
+        self.parked = true;
+        self.started = false;
+        self.failures = 0;
+        self.queue.clear();
+        self.queue_bytes = 0;
+        self.sink.close();
+        self.opened_closed();
+    }
+
+    fn opened_closed(&mut self) {
+        // Kept for clips, which reopen with the same shape; marked stale so
+        // `open_sink` makes a new decoder rather than flushing a dead one.
+        self.sink_stale = true;
+    }
+
+    /// A fresh decoder, continuing where playback was.
+    fn recover(&mut self) -> Result<(), String> {
+        let now = Instant::now();
+        self.recoveries.retain(|at| now.duration_since(*at).as_secs() < 30);
+        if self.recoveries.len() >= 4 {
+            return Err("The TV keeps taking the video decoder away".into());
+        }
+        self.recoveries.push(now);
+        self.parked = false;
+        let position = self.position;
+        log!("player: getting a new decoder, continuing at {position:.1}");
+        match self.mode {
+            Mode::Clip => {
+                self.clip_next = self.clip.iter().rposition(|s| s.video && s.keyframe && s.pts <= position).unwrap_or(0);
+                let from = self.clip.get(self.clip_next).map(|s| s.dts).unwrap_or(0.0);
+                let mut config = self.opened.clone().ok_or("no decoder settings")?;
+                config.start = from;
+                self.sink.open(&config)?;
+                self.sink.set_volume(self.options.volume);
+                self.opened = Some(config);
+                self.sink_stale = false;
+                self.reset_run(from);
+            }
+            Mode::Live => {
+                // The segment list has moved on if this took long; the
+                // fetcher then continues from the recording or goes live.
+                self.reset_run(position);
+                self.open_sink()?;
+            }
+            Mode::Archive | Mode::Video => {
+                self.jump_target(position);
+                self.open_sink()?;
+            }
+        }
+        self.jumped();
         Ok(())
     }
 
@@ -667,6 +743,12 @@ impl Worker {
     }
 
     fn seek(&mut self, time: f64) -> Result<(), String> {
+        if self.parked {
+            // No decoder to flush: move the place, and get one there.
+            self.position = time.max(0.0);
+            self.recoveries.clear();
+            return self.recover();
+        }
         match self.mode {
             Mode::Clip => {
                 let duration = self.clip.last().map(|s| s.pts + s.duration).unwrap_or(0.0);
@@ -720,6 +802,18 @@ impl Worker {
         if !matches!(self.source, Source::Live { .. }) {
             return Ok(());
         }
+        if self.parked {
+            self.parked = false;
+            self.sink_stale = true;
+            self.mode = Mode::Live;
+            self.choose_variant()?;
+            self.reload_playlist()?;
+            self.start_at_edge();
+            self.skip_before = None;
+            self.open_sink()?;
+            self.jumped();
+            return Ok(());
+        }
         self.mode = Mode::Live;
         self.choose_variant()?;
         self.reload_playlist()?;
@@ -760,6 +854,19 @@ impl Worker {
 
     /// Moves queued samples into the decoder and reads back where it is.
     fn pump(&mut self) {
+        if self.parked {
+            // Nothing to feed or read; the phase says what the viewer sees.
+            let phase = if self.want_play { Phase::Buffering } else { Phase::Paused };
+            let position = self.position;
+            self.update(|state| {
+                if !matches!(state.phase, Phase::Failed(_)) {
+                    state.phase = phase;
+                }
+                state.position = position;
+                state.buffered = 0.0;
+            });
+            return;
+        }
         let mut fed_any = false;
         let mut full = false;
         while let Some(sample) = self.queue.front() {
@@ -780,9 +887,10 @@ impl Worker {
                     if let Some(done) = self.queue.pop_front() {
                         self.queue_bytes -= done.data.len();
                     }
-                    if self.failures > 200 {
-                        self.fail("The TV's video player stopped taking data".into());
-                        self.stop_feeding();
+                    if self.failures > 100 {
+                        // It has stopped taking data: the same cure as a lost decoder.
+                        self.park();
+                        return;
                     }
                     break;
                 }
@@ -809,6 +917,10 @@ impl Worker {
                 SinkEvent::VideoSize(w, h) => size = Some((w, h)),
                 SinkEvent::Error(message) => failed = Some(message),
                 SinkEvent::Ended => ended = true,
+                SinkEvent::Lost => {
+                    self.park();
+                    return;
+                }
             }
         }
         if let Some(position) = self.sink.position() {
@@ -882,7 +994,7 @@ impl Worker {
         if matches!(self.state.lock().map(|s| s.phase.clone()), Ok(Phase::Failed(_))) {
             return false;
         }
-        if self.queue_bytes > QUEUE_LIMIT {
+        if self.queue_bytes > QUEUE_LIMIT || self.parked {
             return false;
         }
         let ahead = self.fetched_until - self.position;

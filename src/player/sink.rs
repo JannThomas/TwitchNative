@@ -14,6 +14,9 @@ pub enum Fed {
 pub enum SinkEvent {
     VideoSize(u32, u32),
     Ended,
+    /// The TV took the decoder back (it does after a few minutes of pause,
+    /// or for another app): nothing more can be fed until it's reopened.
+    Lost,
     Error(String),
 }
 
@@ -61,11 +64,12 @@ pub struct ClockSink {
     opened: bool,
     announced: bool,
     size: (u32, u32),
+    paused_at: Option<std::time::Instant>,
 }
 
 impl ClockSink {
     pub fn new() -> ClockSink {
-        ClockSink { playing: false, anchor: 0.0, since: std::time::Instant::now(), fed_until: 0.0, opened: false, announced: false, size: (0, 0) }
+        ClockSink { playing: false, anchor: 0.0, since: std::time::Instant::now(), fed_until: 0.0, opened: false, announced: false, size: (0, 0), paused_at: None }
     }
 
     fn now(&self) -> f64 {
@@ -105,11 +109,13 @@ impl Sink for ClockSink {
             self.since = std::time::Instant::now();
             self.playing = true;
         }
+        self.paused_at = None;
     }
 
     fn pause(&mut self) {
         self.anchor = self.now();
         self.playing = false;
+        self.paused_at = Some(std::time::Instant::now());
     }
 
     fn flush(&mut self, to: f64) {
@@ -127,6 +133,15 @@ impl Sink for ClockSink {
     }
 
     fn events(&mut self) -> Vec<SinkEvent> {
+        // `TN_TEST_LOSE=<seconds>`: the decoder is "taken" that long into a
+        // pause, as the TV does after a few minutes.
+        if let (Some(at), Some(after)) = (self.paused_at, std::env::var("TN_TEST_LOSE").ok().and_then(|v| v.parse::<f64>().ok())) {
+            if self.opened && at.elapsed().as_secs_f64() > after {
+                self.paused_at = None;
+                self.opened = false;
+                return vec![SinkEvent::Lost];
+            }
+        }
         if self.opened && !self.announced && self.fed_until > self.anchor {
             self.announced = true;
             return vec![SinkEvent::VideoSize(self.size.0, self.size.1)];
@@ -265,11 +280,11 @@ mod tv {
                     }
                     starfish::EVENT_ERROR => {
                         log!("sink: error {} {}", event.number, event.text);
-                        out.push(SinkEvent::Error(match event.number {
-                            601 => "The TV has no free video decoder for this stream".into(),
-                            600 => "The TV took the video decoder away".into(),
-                            other => format!("The TV's video player reported error {other}"),
-                        }));
+                        out.push(match event.number {
+                            600 => SinkEvent::Lost,
+                            601 => SinkEvent::Error("The TV has no free video decoder for this stream".into()),
+                            other => SinkEvent::Error(format!("The TV's video player reported error {other}")),
+                        });
                     }
                     starfish::EVENT_ENDED => out.push(SinkEvent::Ended),
                     // 48/49: frames shown and dropped since the last tick.

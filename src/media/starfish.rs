@@ -123,6 +123,8 @@ pub struct Pipeline {
     object: *mut u8,
     pub session: u32,
     unloaded: bool,
+    /// The TV reported the pipeline unloaded (also when it did so itself).
+    saw_unloaded: std::cell::Cell<bool>,
 }
 
 // One thread drives it at a time; LG's library does its own locking.
@@ -175,7 +177,7 @@ impl Pipeline {
             (api.load)(object, payload.as_ptr(), on_event, session as usize as *mut c_void)
         };
         log!("starfish: load session {session} -> {ok}");
-        let pipeline = Pipeline { object, session, unloaded: false };
+        let pipeline = Pipeline { object, session, unloaded: false, saw_unloaded: std::cell::Cell::new(false) };
         if ok == 0 {
             return None;
         }
@@ -245,6 +247,9 @@ impl Pipeline {
         let mut mine = Vec::new();
         queue.retain(|event| {
             if event.session == self.session {
+                if event.kind == EVENT_UNLOADED {
+                    self.saw_unloaded.set(true);
+                }
                 mine.push(event.clone());
             }
             event.session > self.session
@@ -262,9 +267,10 @@ impl Pipeline {
         self.unloaded = true;
         unsafe { (api.unload)(self.object) };
         let started = std::time::Instant::now();
-        let mut confirmed = false;
+        let mut confirmed = self.saw_unloaded.get();
         while started.elapsed().as_millis() < 1500 && !confirmed {
-            confirmed = self.events().iter().any(|e| e.kind == EVENT_UNLOADED);
+            self.events();
+            confirmed = self.saw_unloaded.get();
             if !confirmed {
                 std::thread::sleep(std::time::Duration::from_millis(10));
             }
