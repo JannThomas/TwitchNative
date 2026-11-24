@@ -3,7 +3,8 @@
 # appinfo.json or the resources change; tools/deploy.sh is the quick loop).
 set -e
 cd "$(dirname "$0")/.."
-TV="${TV:-10.0.1.180}"
+. tools/env.sh
+[ -n "$TV" ] || { echo "Which TV? TV=<address> tools/install.sh, or put it in ~/.config/twitchnative/tv-host" >&2; exit 1; }
 tools/deploy.sh --package-only
 VERSION=$(python3 -c 'import json;print(json.load(open("pkg/appinfo.json"))["version"])')
 scp -O -q "build/co.fivesheep.twitchnative_${VERSION}_arm.ipk" "root@$TV:/tmp/twitchnative.ipk"

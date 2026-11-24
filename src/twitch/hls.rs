@@ -244,6 +244,7 @@ mod tests {
         let variants = parse_master(text);
         assert!(variants.len() >= 3);
         assert_eq!(variants[0].height, 1080);
+        assert_eq!(variants[0].name, "1080p60 (source)");
         assert_eq!(variants[0].fps, 60.0);
         assert!(variants[0].url.starts_with("https://"));
         assert!(variants.last().unwrap().audio_only());
@@ -261,6 +262,8 @@ mod tests {
         assert_eq!(first.title, "live");
         assert!(!first.ad);
         assert!(first.date.unwrap() > 1.7e9);
+        assert_eq!(playlist.elapsed, 7608.0);
+        assert!(playlist.segments.last().unwrap().prefetch);
         let second = &playlist.segments[1];
         assert_eq!(second.sequence, first.sequence + 1);
         assert!((second.date.unwrap() - first.date.unwrap() - first.duration).abs() < 0.01);
