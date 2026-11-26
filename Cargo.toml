@@ -5,6 +5,7 @@ edition = "2021"
 license = "GPL-3.0-or-later"
 description = "An unofficial native Twitch player for LG webOS TVs"
 readme = "README.md"
+repository = "https://github.com/JannThomas/TwitchNative"
 keywords = ["twitch", "webos", "lg", "tv", "player"]
 publish = false
 
